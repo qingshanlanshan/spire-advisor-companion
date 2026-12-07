@@ -1,0 +1,8 @@
+# Install PyTorch for your GPU first: https://pytorch.org/get-started/locally/ (Pip, your CUDA version).
+# Tested with torch 2.15.0 + CUDA 13.2:
+#   pip install "torch==2.15.0+cu132" -f https://download.pytorch.org/whl/cu132
+# Without an NVIDIA GPU the plain "pip install torch" (CPU) works too, just slower.
+torch>=2.15
+numpy
+# tests only
+pytest

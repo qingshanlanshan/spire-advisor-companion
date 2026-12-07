@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SpireAdvisor What-If</title>
+<style>
+  :root { --bg:#16161a; --panel:#202027; --line:#33333d; --text:#e9e6df; --dim:#9b978f; --gold:#e0b452;
+          --up:#5cbf7a; --down:#e06464; --accent:#6ea8fe; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 "Segoe UI", "Microsoft YaHei", sans-serif; }
+  header { display:flex; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0; color:var(--gold); font-weight:600; }
+  .chips { display:flex; gap:6px; flex-wrap:wrap; flex:1; }
+  .chip { font-size:12px; padding:2px 8px; border-radius:10px; background:var(--panel); color:var(--dim); border:1px solid var(--line); }
+  .chip.ok { color:var(--up); } .chip.bad { color:var(--down); } .chip.rec { color:#ff8f8f; } .chip.warn { color:#e8c15a; }
+  button { background:#2b2b35; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px 10px; cursor:pointer; font:inherit; }
+  button:hover { border-color:var(--gold); } button:disabled { opacity:.45; cursor:default; }
+  button.primary { background:#3a3220; border-color:#7a6432; color:var(--gold); }
+  main { max-width:980px; margin:0 auto; padding:14px 16px 40px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-bottom:12px; }
+  .title { font-size:17px; font-weight:600; }
+  .meta { color:var(--dim); font-size:13px; }
+  table { width:100%; border-collapse:collapse; margin-top:8px; }
+  th { text-align:left; font-weight:500; color:var(--dim); font-size:12px; padding:4px 6px; border-bottom:1px solid var(--line); }
+  td { padding:5px 6px; border-bottom:1px solid #292931; vertical-align:middle; }
+  tr.best td:first-child { color:var(--gold); }
+  .bar { height:6px; background:#2e2e38; border-radius:3px; width:110px; display:inline-block; vertical-align:middle; margin-right:6px; }
+  .bar > i { display:block; height:100%; background:var(--gold); border-radius:3px; }
+  .num { font-variant-numeric: tabular-nums; white-space:nowrap; }
+  .pos { color:var(--up); } .neg { color:var(--down); } .zero { color:var(--dim); }
+  .note { color:var(--dim); font-size:12px; margin-top:8px; }
+  .err { color:var(--down); font-size:13px; margin-top:6px; white-space:pre-wrap; }
+  .why h3 { margin:0 0 6px; font-size:15px; }
+  .factor { display:flex; align-items:center; gap:8px; padding:3px 0; }
+  .factor .fbar { width:120px; height:8px; position:relative; background:#2e2e38; border-radius:4px; }
+  .factor .fbar i { position:absolute; top:0; height:100%; border-radius:4px; }
+  .reason { margin-top:10px; padding:10px 12px; background:#1a1a20; border-left:3px solid var(--gold); border-radius:4px; }
+  .route { padding:6px 0; border-bottom:1px solid #292931; }
+  tr.rsn td { padding:0 6px 7px; color:var(--dim); font-size:12.5px; border-bottom:1px solid #292931; }
+  tr.has-rsn td { border-bottom:none; padding-bottom:2px; }
+  .summary { margin-bottom:6px; }
+  .path { color:var(--dim); font-size:13px; }
+  dialog { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:10px; width:min(520px, 92vw); }
+  dialog label { display:block; margin:10px 0 4px; color:var(--dim); font-size:13px; }
+  dialog input, dialog select { width:100%; background:#18181d; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px; font:inherit; }
+  .row { display:flex; gap:8px; justify-content:flex-end; margin-top:14px; }
+  .spin { display:inline-block; width:12px; height:12px; border:2px solid var(--dim); border-top-color:var(--gold); border-radius:50%; animation:s 0.8s linear infinite; vertical-align:middle; }
+  @keyframes s { to { transform:rotate(360deg); } }
+</style>
+</head>
+<body>
+<header>
+  <h1>SpireAdvisor What-If</h1>
+  <div class="chips" id="chips"></div>
+  <button id="btnSettings">⚙</button>
+  <button id="btnQuit">⏻</button>
+</header>
+<main>
+  <div class="panel" id="decision"><span class="meta" id="waiting"></span></div>
+  <div class="panel" id="compareOut" hidden></div>
+  <div class="panel why" id="whyOut" hidden></div>
+  <p class="note" id="caption"></p>
+</main>
+
+<dialog id="dlg">
+  <div class="title" id="sTitle"></div>
+  <label id="lLang"></label>
+  <select id="sLang"><option value="en">English</option><option value="zh">中文</option></select>
+  <label><input type="checkbox" id="sRecord" style="width:auto"> <span id="lRecord"></span></label>
+  <div class="row"><button id="sCancel"></button><button class="primary" id="sSave"></button></div>
+</dialog>
+
+<script>
+const T = {
+  en: { waiting:"Waiting for the game… Start a run with the companion running.", game:"game connected", nogame:"game not connected",
+        server:"mod server", rec:"recording", engine:"analysis", model:"Model's pick", option:"Option",
+        compare:"Compare options", why:"Why?", win:"Win chance", vsBest:"vs best", vsRef:"vs {0}", floors:"Floors",
+        working:"Working…", whyTitle:"Why {0}", vs:"compared with {1}", factors:"What drives the difference",
+        noCompare:"Compare isn't available on this screen; use Why? on an option.",
+        caption:"Numbers are the model's own estimates of made-up states, not simulations. Differences under about 1–2 points are noise.",
+        hp:"HP", gold:"Gold", act:"Act", floor:"Floor", pwin:"model's win chance", settings:"Settings", lang:"Language",
+        
+        record:"Record traffic for tests (recordings/ folder)",
+        cancel:"Cancel", save:"Save",
+        path:"Planned path", counts:"elites {0} · rests {1} · shops {2} · ? {3}",
+        moved:"The game has moved on; press the button again.", stale:"(older decision)", unit_win:"win-chance points", unit_score:"score points",
+        st_close_game:"Close the game: the companion starts as soon as it's closed, then reopens it.",
+        st_starting:"Starting the mod's server…", st_error:"Start failed: {0}",
+        offline:"The companion isn't running. Start it again from the desktop shortcut.",
+        eng_ready:"model loaded", eng_loading:"loading model…", eng_none:"model not loaded",
+        untested:"untested mod version: Compare / Why? may fail (game advice is unaffected)",
+        stopIn:"stops in {0} unless the game starts",
+        quit:"Stop: release the model. If the game is running, its advisor keeps working until you close the game.",
+        quitAsk:"Stop the what-if page and release the model? If the game is running, its advisor keeps working, and the rest stops when you close the game.",
+        stopped:"Stopped. Use the desktop shortcut to start again." },
+  zh: { waiting:"等待游戏……请在伴侣程序运行时开始一局。", game:"游戏已连接", nogame:"游戏未连接",
+        server:"模组服务", rec:"录制中", engine:"分析", model:"模型选择", option:"选项",
+        compare:"比较选项", why:"为什么？", win:"胜率", vsBest:"比最佳", vsRef:"比{0}", floors:"层数",
+        working:"计算中……", whyTitle:"为什么选 {0}", vs:"对比 {1}", factors:"差异的主要来源",
+        noCompare:"此界面不支持比较；可对选项点“为什么？”。",
+        caption:"数字是模型对假设局面的估计，不是模拟。约 1–2 个百分点以内的差异可视为噪声。",
+        hp:"生命", gold:"金币", act:"第", floor:"层", pwin:"模型胜率", settings:"设置", lang:"语言",
+        
+        record:"录制通信用于测试（recordings/ 文件夹）",
+        cancel:"取消", save:"保存",
+        path:"计划路线", counts:"精英 {0} · 休息 {1} · 商店 {2} · ? {3}",
+        moved:"游戏已进入下一步，请再点一次。", stale:"（较早的决策）", unit_win:"个胜率百分点", unit_score:"分",
+        st_close_game:"请关闭游戏：关闭后伴侣程序会立即启动，然后重新打开游戏。",
+        st_starting:"正在启动模组服务……", st_error:"启动失败：{0}",
+        offline:"伴侣程序未运行。请从桌面快捷方式重新启动。",
+        eng_ready:"模型已加载", eng_loading:"正在加载模型……", eng_none:"模型未加载",
+        untested:"未测试的模组版本：比较 / 为什么？可能出错（游戏内建议不受影响）",
+        stopIn:"若游戏未启动，{0} 后自动停止",
+        quit:"停止：释放模型。若游戏正在运行，游戏内顾问照常工作，关闭游戏后其余部分才停止。",
+        quitAsk:"停止假设分析页面并释放模型？若游戏正在运行，游戏内顾问照常工作，关闭游戏后其余部分才停止。",
+        stopped:"已停止。可从桌面快捷方式重新启动。" },
+};
+let S = { lang:"en" }, state = null, lastSeq = -1, busy = false;
+// Each tab polls with its own id and says goodbye when closed, so the companion can stop with the last tab.
+const TAB = Math.random().toString(36).slice(2) + Date.now().toString(36);
+const sayBye = () => fetch("/api/bye", { method:"POST", keepalive:true, headers:{"Content-Type":"application/json"},
+                                         body:JSON.stringify({ tab:TAB }) }).catch(() => {});
+addEventListener("pagehide", sayBye);
+const mmss = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+const $ = id => document.getElementById(id);
+const t = (k, ...a) => ((T[S.lang]||T.en)[k] || T.en[k] || k).replace(/\{(\d)\}/g, (_, i) => a[i]);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const pct = x => x == null ? "–" : (100 * x).toFixed(1) + "%";
+const sgn = (x, d=1) => x == null ? "–" : `<span class="${x > 0.0005 ? "pos" : x < -0.0005 ? "neg" : "zero"}">${x > 0 ? "+" : ""}${(100*x).toFixed(d)}</span>`;
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body) });
+  const j = await r.json();
+  if (!r.ok || j.error) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+function engineText(e) {
+  return e === "ready" ? t("eng_ready") : e === "loading" ? t("eng_loading") : e === "not loaded" ? t("eng_none") : e;
+}
+
+function renderChips(c) {
+  const chips = [];
+  if (c.status && c.status !== "ready")
+    chips.push([c.status === "error" ? t("st_error", c.status_detail) : t("st_" + c.status), c.status === "error" ? "bad" : "warn"]);
+  chips.push(
+    [c.game_connected ? t("game") : t("nogame") + (c.stop_in != null ? " · " + t("stopIn", mmss(c.stop_in)) : ""),
+     c.game_connected ? "ok" : "bad"],
+    [`${t("server")}: ${c.mod_server} · v${c.mod_version}${c.mod_tested === false ? " · " + t("untested") : ""}`,
+     c.mod_server !== "running" ? "bad" : c.mod_tested === false ? "warn" : "ok"],
+    [`${t("engine")}: ${engineText(c.engine)}${c.engine_device ? " · " + c.engine_device : ""}`,
+     c.engine.startsWith("error") ? "bad" : c.engine === "ready" ? "ok" : ""],
+  );
+  if (c.recording) chips.push([`● ${t("rec")}`, "rec"]);
+  $("chips").innerHTML = chips.map(([s, k]) => `<span class="chip ${k}">${esc(s)}</span>`).join("");
+}
+
+function renderDecision(d) {
+  if (!d) { $("decision").innerHTML = `<span class="meta">${t("waiting")}</span>`; return; }
+  const head = `<div class="title">${esc(d.kind_label || d.kind || "?")}</div>
+    <div class="meta">${d.act != null ? `${S.lang==="zh" ? `${t("act")} ${d.act} 幕 · ${t("floor")} ${d.floor}` : `${t("act")} ${d.act} · ${t("floor")} ${d.floor}`}` : ""}
+    ${d.hp != null ? ` · ${t("hp")} ${d.hp}/${d.max_hp} · ${t("gold")} ${d.gold}` : ""} · ${t("pwin")} ${pct(d.pwin)}
+    ${d.character ? " · " + esc(d.character) : ""}</div>`;
+  const rows = d.options.map((o, i) => `<tr class="${i===0?"best":""}" data-row="${o.row}">
+      <td>${esc(o.label)}</td>
+      <td class="num"><span class="bar"><i style="width:${(100*o.prob).toFixed(1)}%"></i></span>${pct(o.prob)}</td>
+      <td class="num c-win"></td><td class="num c-best"></td><td class="num c-ref"></td><td class="num c-floors"></td>
+      <td><button class="whyBtn" data-row="${o.row}">${t("why")}</button></td></tr>`).join("");
+  const cmp = d.compare ? `<button class="primary" id="btnCompare">${t("compare")}</button>` : `<span class="note">${t("noCompare")}</span>`;
+  $("decision").innerHTML = `${head}<div style="margin-top:8px">${cmp}</div>
+    <table><thead><tr><th>${t("option")}</th><th>${t("model")}</th><th class="h-win"></th><th class="h-best"></th><th class="h-ref"></th><th class="h-floors"></th><th></th></tr></thead><tbody>${rows}</tbody></table>
+    ${d.parse_error ? `<div class="err">${esc(d.parse_error)}</div>` : ""}`;
+  if ($("btnCompare")) $("btnCompare").onclick = doCompare;
+  document.querySelectorAll(".whyBtn").forEach(b => b.onclick = () => doWhy(+b.dataset.row));
+}
+
+function fillCompare(res) {
+  const out = $("compareOut");
+  out.hidden = false;
+  if (res.rows && res.rows.length) {
+    document.querySelector(".h-win").textContent = t("win");
+    document.querySelector(".h-best").textContent = t("vsBest");
+    document.querySelector(".h-ref").textContent = res.ref_label ? t("vsRef", res.ref_label) : "";
+    document.querySelector(".h-floors").textContent = t("floors");
+    document.querySelectorAll("tr.rsn").forEach(x => x.remove());
+    document.querySelectorAll("tr.has-rsn").forEach(x => x.classList.remove("has-rsn"));
+    for (const r of res.rows) {
+      const tr = document.querySelector(`tr[data-row="${r.row}"]`);
+      if (!tr) continue;
+      const line = [r.note, r.reason].filter(Boolean).join(" · ");
+      if (line) {
+        const sub = document.createElement("tr"); sub.className = "rsn";
+        sub.innerHTML = `<td colspan="7">${esc(line)}</td>`;
+        tr.after(sub); tr.classList.add("has-rsn");
+      }
+      tr.querySelector(".c-win").textContent = pct(r.pwin);
+      tr.querySelector(".c-best").innerHTML = sgn(r.vs_best);
+      tr.querySelector(".c-ref").innerHTML = r.vs_ref == null ? "" : sgn(r.vs_ref);
+      tr.querySelector(".c-floors").innerHTML = r.floors == null ? "–" : `${r.floors.toFixed(1)}`;
+    }
+  }
+  let html = res.summary ? `<div class="summary">${esc(res.summary)}</div>` : "";
+  if (res.routes && res.routes.length) {
+    html += res.routes.map(r => `<div class="route"><b>${esc(r.label)}</b> · ${t("win")} ${pct(r.pwin)} ${sgn(r.vs_best)}
+      <div class="path">${t("path")}: ${esc(r.path.join(" → "))}</div>
+      <div class="path">${t("counts", r.counts.elites, r.counts.rests, r.counts.shops, r.counts.unknown)}</div></div>`).join("");
+  }
+  if (res.notes && res.notes.length) html += res.notes.map(n => `<div class="note">${esc(n)}</div>`).join("");
+  if (res.ms != null) html += `<div class="note">${res.ms.toFixed(0)} ms${res.device ? " · " + esc(res.device) : ""}</div>`;
+  out.innerHTML = html; out.hidden = !html;
+}
+
+async function doCompare() {
+  if (busy || !state || !state.decision) return;
+  busy = true; const btn = $("btnCompare"); btn.disabled = true; btn.innerHTML = `<span class="spin"></span> ${t("working")}`;
+  try { fillCompare(await api("/api/compare", { seq: state.decision.seq })); }
+  catch (e) { $("compareOut").hidden = false; $("compareOut").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+  finally { busy = false; if ($("btnCompare")) { $("btnCompare").disabled = false; $("btnCompare").textContent = t("compare"); } }
+}
+
+async function doWhy(row, versus) {
+  if (busy || !state || !state.decision) return;
+  busy = true; const out = $("whyOut"); out.hidden = false; out.innerHTML = `<span class="spin"></span> ${t("working")}`;
+  try {
+    const r = await api("/api/why", { seq: state.decision.seq, row, versus });
+    const num = x => r.gap_unit === "win" ? sgn(x)
+      : `<span class="${x > 0.005 ? "pos" : x < -0.005 ? "neg" : "zero"}">${x > 0 ? "+" : ""}${x.toFixed(2)}</span>`;
+    const maxAbs = Math.max(1e-9, ...r.factors.map(f => Math.abs(f.effect)));
+    const facts = r.factors.map(f => {
+      const w = 50 * Math.abs(f.effect) / maxAbs, left = f.effect >= 0 ? 50 : 50 - w;
+      return `<div class="factor"><span class="fbar"><i style="left:${left}%;width:${w}%;background:${f.effect>=0?"var(--up)":"var(--down)"}"></i></span>
+        <span class="num">${num(f.effect)}</span><span>${esc(f.label)}</span></div>`; }).join("");
+    out.innerHTML = `<h3>${t("whyTitle", esc(r.option.label))}</h3>
+      <div class="meta">${t("vs", "", esc(r.versus.label))} · ${num(r.gap)} ${t(r.gap_unit === "win" ? "unit_win" : "unit_score")}</div>
+      <div style="margin-top:8px"><b>${t("factors")}</b>${facts}</div>
+      <div class="reason">${esc(r.reason)}</div>
+      ${r.ms != null ? `<div class="note">${r.ms.toFixed(0)} ms</div>` : ""}`;
+  } catch (e) { out.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+  finally { busy = false; }
+}
+
+async function poll() {
+  try {
+    state = await api(`/api/state?tab=${TAB}`);
+    S = state.settings || S; S.lang = S.language || "en";
+    document.documentElement.lang = S.lang;
+    renderChips(state.companion);
+    const d = state.decision;
+    const key = (d ? d.seq : -1) + S.lang;
+    if (key !== lastSeq) {
+      lastSeq = key; renderDecision(d);
+      $("compareOut").hidden = true; $("whyOut").hidden = true;
+    }
+    $("caption").textContent = t("caption"); $("btnQuit").title = t("quit");
+  } catch (e) {
+    const offline = e instanceof TypeError;  // fetch failed: the companion has stopped
+    $("chips").innerHTML = `<span class="chip bad">${esc(offline ? t("offline") : e.message)}</span>`;
+  }
+}
+
+function openSettings() {
+  $("sTitle").textContent = t("settings"); $("lLang").textContent = t("lang");
+  $("lRecord").textContent = t("record"); $("sCancel").textContent = t("cancel"); $("sSave").textContent = t("save");
+  $("sLang").value = S.language; $("sRecord").checked = !!S.record;
+  $("dlg").showModal();
+}
+$("btnSettings").onclick = openSettings;
+$("btnQuit").onclick = async () => {
+  if (!confirm(t("quitAsk"))) return;
+  try {
+    clearInterval(poller); removeEventListener("pagehide", sayBye);  // a polling page would start it again
+    await api("/api/quit", {}); sayBye();
+    $("chips").innerHTML = `<span class="chip">${esc(t("stopped"))}</span>`;
+    document.querySelectorAll("button").forEach(b => b.disabled = true);
+  } catch (e) { alert(e.message); }
+};
+$("sCancel").onclick = () => $("dlg").close();
+$("sSave").onclick = async () => {
+  try {
+    await api("/api/settings", { language:$("sLang").value, record:$("sRecord").checked });
+    $("dlg").close(); lastSeq = -1; poll();
+  } catch (e) { alert(e.message); }
+};
+poll(); const poller = setInterval(poll, 1000);
+</script>
+</body>
+</html>
