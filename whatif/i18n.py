@@ -30,7 +30,7 @@ WORDS: dict[str, dict[str, str]] = {
         "no_change": "No change", "best_variant": "best: {0}", "not_estimated": "not estimated",
         "no_slot": "no free potion slot", "heal_n": "+{0} HP", "remove_x": "remove {0}", "upgrade_x": "upgrade {0}",
         "opens_card_reward": "opens a card reward (compare it there)", "factor_hp": "HP", "factor_gold": "Gold",
-        "route_extra": "Planned path after {0}: {1}. Planned path after {2}: {3}.",
+        "route_extra": "Planned route after {0}: {1}. After {2}: {3}.",
         "route_counts": "{0} elites, {1} rests, {2} shops, {3} ? rooms",
         "pickup_note": "pickup effects of relics and potions are not simulated",
         "CARD_REMOVAL": "Card removal", "CHARACTER_CARD": "Card", "COLORLESS_CARD": "Colorless card",
@@ -50,8 +50,24 @@ WORDS: dict[str, dict[str, str]] = {
         "after_note": "Each option is scored on the map right after this room, with only its effect applied "
                       "(deck, relics, potions, HP, gold). These are the model's estimates of made-up states; "
                       "differences under 1–2 points are noise.",
-        "map_note": "Win % = standing on that node with HP, deck and gold unchanged (the room itself is not simulated); "
-                    "the model column already weighs the room. The path is the model's own pick at every later step.",
+        "deck_combat": "The deck check works outside combat (on the map, rewards, shop, campfire).",
+        "deck_note": "Each line is one made-up change to your deck, scored by the model on the map after this room. "
+                     "Added cards are plain cards of your character; stripped cards become basic Strikes / Defends. "
+                     "Changes under about 1 point are noise.",
+        "rv_capped": "Only the {0} clearest of {1} differences out of combat were scored.",
+        "map_note": "On the map the model's pick already weighs each room (fight, event, shop…). Win chances aren't shown "
+                    "here: the room itself can't be simulated, so they can't rank the next step. The route is the "
+                    "model's own pick at every later fork with HP, deck and gold as now, so its far end is the least "
+                    "certain. Each reason names the single change (a card, relic, potion, HP or gold) that would move "
+                    "the model's pick the most.",
+        "sum_map": "Model's pick: {0} ({1:.0f}%). Planned route from there: {2}.",
+        "sum_map_one": "Model's pick: {0} ({1:.0f}%).",
+        "map_flip": "Mainly because of {0}: {1}, the model would take {2} instead ({3:.0f}% → {4:.0f}%).",
+        "map_lean": "Supported most by {0}: {1}, its share would drop from {2:.0f}% to {3:.0f}%.",
+        "map_other_flip": "Held back mainly by {0}: {1}, the model would take this instead ({2:.0f}% → {3:.0f}%).",
+        "map_other_lean": "Held back most by {0}: {1}, its share would rise from {2:.0f}% to {3:.0f}%.",
+        "map_nothing": "No single card, relic, potion, HP or gold change moves this much; it comes from the map and "
+                       "the run as a whole.",
     },
     "zh": {
         "end_turn": "结束回合", "play": "打出{0}", "play_on": "打出{0} → {1}", "use": "使用{0}",
@@ -75,7 +91,7 @@ WORDS: dict[str, dict[str, str]] = {
         "no_change": "不变", "best_variant": "最佳：{0}", "not_estimated": "未估算",
         "no_slot": "没有空药水栏", "heal_n": "+{0} 生命", "remove_x": "移除 {0}", "upgrade_x": "升级 {0}",
         "opens_card_reward": "会打开卡牌奖励（到那里再比较）", "factor_hp": "生命值", "factor_gold": "金币",
-        "route_extra": "{0}之后的计划路线：{1}。{2}之后的计划路线：{3}。",
+        "route_extra": "{0}之后的计划路线：{1}。{2}之后：{3}。",
         "route_counts": "{0} 个精英、{1} 个休息处、{2} 个商店、{3} 个?房间",
         "pickup_note": "遗物和药水的拾取效果未模拟",
         "CARD_REMOVAL": "移除卡牌", "CHARACTER_CARD": "卡牌", "COLORLESS_CARD": "无色卡牌",
@@ -92,8 +108,20 @@ WORDS: dict[str, dict[str, str]] = {
         "ref_no_change": "参照“不变”= 本界面什么都不拿就离开（胜率 {0:.1f}%）。",
         "after_note": "每个选项都按“离开本房间后的地图界面”打分，只加上该选项本身的效果（牌组、遗物、药水、生命、金币）。"
                       "这些是模型对假设局面的估计，相差 1–2 个百分点以内可视为噪声。",
-        "map_note": "胜率 = 站在该节点上、生命/牌组/金币不变时的估计（房间本身未模拟）；模型列已经考虑了房间本身。"
-                    "路线是模型在之后每一步自己的选择。",
+        "deck_combat": "牌组检查只在战斗外可用（地图、奖励、商店、篝火）。",
+        "deck_note": "每一行都是对你牌组的一次假设改动，由模型在离开本房间后的地图界面上打分。"
+                     "加入的是你角色的普通卡牌；“换掉”的牌变为基础打击/防御。约 1 个百分点以内的变化可视为噪声。",
+        "rv_capped": "战斗外共有 {1} 处不同，只为最明显的 {0} 处计算了胜率。",
+        "map_note": "在地图上，模型选择已经考虑了每个房间本身（战斗、事件、商店……）。这里不显示胜率：房间本身无法模拟，"
+                    "所以胜率无法比较下一步。路线是模型在之后每个岔路口自己的选择（生命、牌组、金币按现在计算），"
+                    "越远越不确定。每条理由给出最能改变模型选择的单项改动（一张牌、遗物、药水、生命或金币）。",
+        "sum_map": "模型选择：{0}（{1:.0f}%）。之后的计划路线：{2}。",
+        "sum_map_one": "模型选择：{0}（{1:.0f}%）。",
+        "map_flip": "主要是因为{0}：{1}，模型会改走{2}（{3:.0f}% → {4:.0f}%）。",
+        "map_lean": "最支持它的是{0}：{1}，它的比例会从 {2:.0f}% 降到 {3:.0f}%。",
+        "map_other_flip": "主要被{0}拖住：{1}，模型会改走这条（{2:.0f}% → {3:.0f}%）。",
+        "map_other_lean": "最拖累它的是{0}：{1}，它的比例会从 {2:.0f}% 升到 {3:.0f}%。",
+        "map_nothing": "单独去掉任何一张牌、遗物、药水，或改变生命/金币，都不会明显改变这个选择；它取决于地图和整局的情况。",
     },
 }
 

@@ -9,9 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
-INSTALLED = Path.home() / ".spire-whatif" / "app"  # install.py's copy (the bookmark runs that one)
-sys.path.insert(0, str(ROOT))
+from conftest import ROOT  # noqa: E402  (conftest also puts the checkout on sys.path)
 
 from whatif.reasons import template  # noqa: E402
 
@@ -46,32 +44,7 @@ def test_row_line_renders():
     assert "behind Bulk Up (within noise)" in template.row_line("en", False, "Bulk Up", -0.012, fs, facts)
 
 
-# ---------------------------------------------------------------------- recorded frames
-@pytest.fixture(scope="session")
-def link():
-    from companion import paths
-
-    installs = paths.find_mod_installs()
-    if not installs:
-        pytest.skip("SpireAdvisor mod not installed")
-    from whatif.modlink import ModLink
-
-    i = installs[0]
-    return ModLink(i.server_dir, i.vocab_dir, i.version)
-
-
-@pytest.fixture(scope="session")
-def exchanges(link):
-    from companion.recorder import read_recording
-
-    dirs = {d.resolve() for d in (ROOT / "recordings", INSTALLED / "recordings") if d.is_dir()}
-    recs = sorted((p for d in dirs for p in d.glob("*.sarec")), key=lambda p: p.name)
-    exs = [e for r in recs for e in read_recording(r) if e.op == "infer" and e.frame]
-    if not exs:
-        pytest.skip("no recordings (start the companion with --record and play a few screens)")
-    return exs
-
-
+# ---------------------------------------------------------------------- recorded frames (fixtures: conftest.py)
 def _frames(link, exchanges):
     return [link.parse(e.frame) for e in exchanges]
 
@@ -202,17 +175,6 @@ def test_made_up_map_screens(link, exchanges):
 
 
 # ---------------------------------------------------------------------- GPU
-@pytest.fixture(scope="session")
-def engine(link):
-    torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available():
-        pytest.skip("no CUDA")
-    from companion import paths
-    from whatif.engine import Engine
-
-    return Engine(link, paths.find_mod_installs()[0])
-
-
 def test_engine_compare_and_why(link, engine, exchanges):
     class Settings:
         def get(self, k):
@@ -291,7 +253,8 @@ def test_launcher_and_shortcut(monkeypatch, capsys):
 
 def test_page_status_words():
     page = (ROOT / "companion" / "page.html").read_text(encoding="utf-8")
-    for key in ("st_close_game", "st_starting", "st_error", "offline", "quitAsk"):
+    for key in ("st_close_game", "st_starting", "st_error", "offline", "quitAsk", "actN", "rvHead", "lsCapped",
+                "decisions", "tRuns", "tLessons", "rvFlagged", "lsAgree"):
         assert page.count(key + ":") == 2, key  # English and Chinese
 
 

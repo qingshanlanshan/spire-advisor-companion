@@ -21,8 +21,10 @@ DEFAULTS: dict[str, Any] = {
     "preload_model": True,         # load the model onto the GPU when a decision arrives (no GPU work until a click)
     "stop_after_game_idle_min": 5,  # stop when the game hasn't been running for this long (0 = never)
     "stop_when_page_closed": True,  # last page tab closed: release the model; stop too unless the game runs
+    "review_log": True,            # keep each run's decisions for the run review (%LOCALAPPDATA%\\SpireWhatIf\\runs)
+    "review_keep_runs": 50,        # run logs kept (oldest deleted first)
 }
-PUBLIC_EDITABLE = ("language", "record")
+PUBLIC_EDITABLE = ("language", "record", "review_log")
 
 
 class Settings:

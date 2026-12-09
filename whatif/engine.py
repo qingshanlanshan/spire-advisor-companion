@@ -33,10 +33,10 @@ def _drop_stale_siblings() -> None:
 
 _drop_stale_siblings()
 
-from . import factors, labels, options, route, states  # noqa: E402
+from . import concepts, factors, labels, names, options, route, states  # noqa: E402
 from .frame_edit import EditableFrame  # noqa: E402
 from .i18n import w  # noqa: E402
-from .reasons import template  # noqa: E402
+from .reasons import concept_text, template  # noqa: E402
 
 log = logging.getLogger("whatif.engine")
 
@@ -85,6 +85,8 @@ class Analysis:
     errors: list[str] = field(default_factory=list)
     used: list[factors.Ablation] = field(default_factory=list)  # shared ablations behind the row reasons
     drops: dict[int, list[float]] = field(default_factory=dict)  # action row -> drop per ablation
+    pick: dict[int, float] = field(default_factory=dict)  # map: TRAVEL row -> model score on the real screen
+    pick_alt: list[tuple[factors.Ablation, dict[int, float]]] = field(default_factory=list)  # map: scores per change
 
 
 class Engine:
@@ -94,6 +96,7 @@ class Engine:
         from .runner import Runner
 
         self.link = link
+        self.inst = inst
         self.runner = Runner(link, inst.vocab_dir, paths.models_dir(inst))
         self.device_name = self.runner.device_name
         self._lock = threading.Lock()
@@ -110,9 +113,10 @@ class Engine:
             log.warning("model uses public history; what-ifs are scored without it")
         return self.link.parse(ex.frame)
 
-    def _analysis(self, ex: Any, lang: str) -> Analysis:
+    def _analysis(self, ex: Any, lang: str, cache: bool = True) -> Analysis:
+        """``cache=False`` for exchanges that aren't the live ones (run review): their seq numbers are their own."""
         key = (ex.seq, lang)
-        if key in self._cache:
+        if cache and key in self._cache:
             return self._cache[key]
         f = self._load(ex)
         link = self.link
@@ -123,26 +127,41 @@ class Engine:
             self._analyse_map(an)
         elif mode is not None:
             self._analyse_options(an)
-        self._cache = {k: v for k, v in self._cache.items() if k[0] >= ex.seq - 3}
-        self._cache[key] = an
+        if cache:
+            self._cache = {k: v for k, v in self._cache.items() if k[0] >= ex.seq - 3}
+            self._cache[key] = an
         return an
 
     def _analyse_map(self, an: Analysis) -> None:
-        """Route plan and the row reasons in one batch."""
+        """Route plan, and what moves the model's pick on the real map screen, in one batch.
+
+        Win chances of "standing on" each next node don't rank the next step: the room itself (the fight, the
+        event) can't be simulated, and it is most of the difference. The model's own scores of the real screen
+        already weigh the room, so the reasons come from those, one change (card, relic, HP, gold) at a time.
+        """
         plan = route.prepare(an.src)
-        firsts = plan.first_states()
-        sides = [st for _, st in firsts]
-        abl = factors.shared_ablations(sides, an.lang) if len(sides) >= 2 else []
-        extra, used = factors.ablated_frames(sides, abl)
+        A = int(self.link.S.Table.ACTIONS)
+        rows = sorted(plan.first)
+        extra = [an.src.frame()]
+        used: list[tuple[factors.Ablation, list[int]]] = []
+        if len(rows) >= 2:
+            for ab in factors.shared_ablations([an.src], an.lang):
+                try:
+                    x = an.src.copy()
+                    ab.edit(x)
+                    cur = [x.current_row(A, r) for r in rows]
+                    if min(cur) < 0:
+                        continue
+                    extra.append(x.frame())
+                    used.append((ab, cur))
+                except Exception as e:  # noqa: BLE001 - skip a change that can't be made on this screen
+                    log.info("skipped map factor %s: %s", ab.label, e)
         n = len(plan.order)
         evs = self.runner.evaluate([plan.frames[k].frame() for k in plan.order] + extra)
         an.branches = route.finish(plan, evs[:n])
-        if used:
-            pos = {node: i for i, node in enumerate(plan.order)}
-            side_evs = [evs[pos[plan.first[row]]] for row, _ in firsts]
-            d = factors.drops(side_evs, evs[n:], len(sides), len(used))
-            an.used = used
-            an.drops = {row: d[j] for j, (row, _) in enumerate(firsts)}
+        an.pick = {r: float(evs[n].logits[r]) for r in rows}
+        an.pick_alt = [(ab, {r: float(evs[n + 1 + k].logits[c]) for r, c in zip(rows, cur)})
+                       for k, (ab, cur) in enumerate(used)]
 
     def _analyse_options(self, an: Analysis) -> None:
         """Every choice's made-up state, then the shared ablations behind the row reasons.
@@ -229,21 +248,15 @@ class Engine:
         return " ".join(out) if lang != "zh" else "".join(out)
 
     # ------------------------------------------------------------------ Compare options
-    def compare(self, ex: Any, history: Any = None, lang: str = "en") -> dict:
+    def compare(self, ex: Any, history: Any = None, lang: str = "en", cache: bool = True) -> dict:
         t0 = time.perf_counter()
         with self._lock:
-            an = self._analysis(ex, lang)
+            an = self._analysis(ex, lang, cache)
         if an.mode is None:
             raise RuntimeError("no comparison for this screen; use Why? on an option")
         out: dict[str, Any] = {"rows": [], "routes": [], "notes": [], "device": self.device_name}
         if an.mode == "map":
-            self._compare_map(an, out)
-            pw = {b.first_row: b.pwin for b in an.branches if math.isfinite(b.pwin)}
-            lab = {b.first_row: labels.action_label(self.link, an.frame, b.first_row, lang) for b in an.branches}
-            reasons = self._row_reasons(an, pw, lab)
-            for row in out["rows"]:
-                row["reason"] = reasons.get(row["row"], "")
-            out["summary"] = self._summary(ex, an, pw, lab)
+            self._compare_map(ex, an, out)
         else:
             best = max((r.pwin for r in an.results.values()), default=None)
             ref = an.ref
@@ -281,21 +294,38 @@ class Engine:
         out["ms"] = 1000 * (time.perf_counter() - t0)
         return out
 
-    def _compare_map(self, an: Analysis, out: dict) -> None:
-        link, lang, f = self.link, an.lang, an.frame
-        best = max((b.pwin for b in an.branches if math.isfinite(b.pwin)), default=0.0)
+    def _compare_map(self, ex: Any, an: Analysis, out: dict) -> None:
+        """The model's pick, the route it plans after each next node, the map to draw, and what moves the pick."""
+        link, lang, f, src = self.link, an.lang, an.frame, an.src
+        lab = {b.first_row: labels.action_label(link, f, b.first_row, lang) for b in an.branches}
+        share = _softmax(an.pick)
+        alt = [(ab, _softmax(lg)) for ab, lg in an.pick_alt]
+        best = max(share, key=lambda r: share[r]) if len(share) >= 2 else None
+        facts = {"hp": states.seat_get(src, "HP"), "max_hp": states.seat_get(src, "MAX_HP"),
+                 "gold": states.seat_get(src, "GOLD")}
         for b in an.branches:
-            pw = b.pwin if math.isfinite(b.pwin) else None
-            vb = (pw - best) if pw is not None else None
-            out["rows"].append({"row": b.first_row, "pwin": pw, "floors": b.floors if pw is not None else None,
-                                "vs_best": vb, "vs_ref": None, "note": ""})
-            out["routes"].append({
-                "label": labels.action_label(link, f, b.first_row, lang),
-                "pwin": pw, "vs_best": vb,
-                "path": self._path_words(an.src, b.path, lang),
-                "counts": route.path_counts(link, an.src, b.path),
-            })
+            words = self._path_words(src, b.path, lang)
+            reason = (template.map_line(lang, b.first_row, best, share, alt, lab, facts)
+                      if best is not None and b.first_row in share else "")
+            item = {"row": b.first_row, "label": lab[b.first_row], "path": words, "nodes": list(b.path),
+                    "counts": route.path_counts(link, src, b.path)}
+            out["routes"].append(item)
+            out["rows"].append(dict(item, pwin=None, floors=None, vs_best=None, vs_ref=None, note="",
+                                    share=share.get(b.first_row), reason=reason))
+        out["mode"] = "map"
+        out["map"] = route.map_view(link, src)
         out["ref_label"] = ""
+        acts = [a for a in (ex.reply or {}).get("actions", []) if not a.get("banned") and int(a.get("row", -1)) in lab]
+        if acts:
+            pick = max(acts, key=lambda a: float(a.get("prob", 0.0)))
+            prow = int(pick["row"])
+            words = next(r["path"] for r in out["routes"] if r["row"] == prow)
+            out["pick_row"] = prow
+            prob = 100 * float(pick.get("prob", 0.0))
+            if len(words) > 1:
+                out["summary"] = w(lang, "sum_map", lab[prow], prob, " → ".join(words))
+            else:  # the next node is the boss itself: no route to plan
+                out["summary"] = w(lang, "sum_map_one", lab[prow], prob)
         out["notes"].append(w(lang, "map_note"))
 
     def _path_words(self, e: EditableFrame, path: list[int], lang: str) -> list[str]:
@@ -305,11 +335,11 @@ class Engine:
 
     # ------------------------------------------------------------------ Why?
     def why(self, ex: Any, history: Any = None, option: int = 0, versus: int | None = None,
-            settings: Any = None) -> dict:
+            settings: Any = None, cache: bool = True) -> dict:
         lang = str(settings.get("language")) if settings is not None else "en"
         t0 = time.perf_counter()
         with self._lock:
-            an = self._analysis(ex, lang)
+            an = self._analysis(ex, lang, cache)
             f, link = an.frame, self.link
             n_act = int(f.n_actions)
             if not 0 <= option < n_act:
@@ -352,6 +382,16 @@ class Engine:
                 unit, vs_row = "score", versus
                 if an.mode == "map":
                     extras += self._route_extras(an, option, versus, lang)
+            in_combat = bool(f.gvals[int(link.S.G.IN_COMBAT)])
+            concept_rows: list[dict] = []
+            if not in_combat:
+                try:
+                    if rb is not None:
+                        concept_rows = self._concepts_after(an, an.results[option], rb, opt_label, vs_label, lang)
+                    else:
+                        concept_rows = self._concepts_score(an, option, vs_row, opt_label, vs_label, lang)
+                except Exception:  # noqa: BLE001 - the factors and the reason still stand
+                    log.exception("concept tests failed")
         src = an.src
         facts = {
             "option": opt_label, "versus": vs_label, "unit": unit, "gap": gap,
@@ -367,8 +407,73 @@ class Engine:
             "gap": gap, "gap_unit": unit, "option_value": va, "versus_value": vb,
             "factors": [{"label": x.display, "effect": x.effect} for x in facs],
             "reason": text,
+            "concepts": concept_rows,
             "ms": 1000 * (time.perf_counter() - t0),
         }
+
+    # ------------------------------------------------------------------ concepts (game terms)
+    def _member_words(self, base: EditableFrame, key: str, lang: str) -> str:
+        m = concepts.members(self.link, concepts.deck_counts(base), key)
+        items = sorted(m.items(), key=lambda kv: -kv[1])
+        words = [names.card(self.link, cid, lvl, lang) + (f" ×{n}" if n > 1 else "") for (cid, lvl), n in items[:3]]
+        if len(items) > 3:
+            words.append("…")
+        return ("、" if lang == "zh" else ", ").join(words)
+
+    def _concept_rows(self, base: EditableFrame, effs: list[tuple[Any, float, float]], unit: str, opt: str, vs: str,
+                      lang: str) -> list[dict]:
+        out = []
+        for test, g0, g1 in concept_text.pick(effs, unit):
+            ex = concepts.example_name(self.link, test.example, lang)
+            sentence = concept_text.gap_sentence(opt, vs, g0, g1, test.kind, test.concept, ex, test.n_cards,
+                                                 self._member_words(base, test.concept, lang), unit, lang)
+            out.append({"concept": test.concept, "kind": test.kind, "label": concept_text.short(test.concept, lang),
+                        "gap": g1, "delta": g1 - g0, "text": sentence})
+        return out
+
+    def _concepts_after(self, an: Analysis, ra: Result, rb: Result, opt: str, vs: str, lang: str) -> list[dict]:
+        base = an.base if an.base is not None else states.after_room_map(an.src)
+        tests = concepts.tests_for(base)
+        b, effs = concepts.run_after_states(self.runner, [ra.state, rb.state], tests)
+        g0 = b[0] - b[1]
+        return self._concept_rows(base, [(e.test, g0, e.values[0] - e.values[1]) for e in effs], "win", opt, vs, lang)
+
+    def _concepts_score(self, an: Analysis, a: int, b: int, opt: str, vs: str, lang: str) -> list[dict]:
+        tests = concepts.tests_for(an.src)
+        g0, effs = concepts.run_scores(self.runner, an.src, a, b, tests)
+        return self._concept_rows(an.src, [(e.test, g0, e.values[0]) for e in effs], "score", opt, vs, lang)
+
+    # ------------------------------------------------------------------ Deck check
+    def deck(self, ex: Any, lang: str = "en") -> dict:
+        """The deck in concepts (facts), and what the model makes of each one on this state (one GPU batch)."""
+        t0 = time.perf_counter()
+        with self._lock:
+            an = self._analysis(ex, lang)
+            f = an.frame
+            if bool(f.gvals[int(self.link.S.G.IN_COMBAT)]):
+                raise RuntimeError(w(lang, "deck_combat"))
+            base = an.base if an.base is not None else states.after_room_map(an.src)
+            prof = concepts.profile(base)
+            tests = concepts.tests_for(base)
+            b, effs = concepts.run_after_states(self.runner, [base], tests)
+        rows = []
+        for key, info in prof["concepts"].items():
+            rows.append({"concept": key, "label": concept_text.name(key, lang), "cards": info["cards"],
+                         "names": [names.card(self.link, c, l, lang) + (f" ×{n}" if n > 1 else "") for c, l, n in info["names"]]})
+        tests_out = []
+        for e in effs:
+            t = e.test
+            ex_name = concepts.example_name(self.link, t.example, lang)
+            members = self._member_words(base, t.concept, lang)
+            d = e.values[0] - b[0]
+            tests_out.append({"concept": t.concept, "kind": t.kind, "delta": d,
+                              "change": concept_text.change_phrase(t.kind, t.concept, ex_name, t.n_cards, members, lang),
+                              "text": concept_text.deck_line(t.kind, t.concept, ex_name, t.n_cards, members, d, lang)})
+        relies = sorted([x for x in tests_out if x["kind"] == "strip"], key=lambda x: x["delta"])
+        wants = sorted([x for x in tests_out if x["kind"] != "strip"], key=lambda x: -x["delta"])
+        return {"pwin": b[0], "size": prof["size"], "avg_cost": prof["avg_cost"], "character": concepts.character(base),
+                "concepts": rows, "relies": relies, "wants": wants, "note": w(lang, "deck_note"),
+                "ms": 1000 * (time.perf_counter() - t0)}
 
     def _score_ablations(self, an: Analysis, a: int, b: int, lang: str) -> list[factors.Ablation]:
         S = self.link.S
@@ -412,11 +517,19 @@ class Engine:
         f = an.frame
 
         def desc(br: route.Branch) -> str:
-            c = route.path_counts(self.link, an.src, br.path)
-            return w(lang, "route_counts", c["elites"], c["rests"], c["shops"], c["unknown"])
+            return " → ".join(self._path_words(an.src, br.path, lang))
 
         return [w(lang, "route_extra", labels.action_label(self.link, f, a, lang), desc(by_row[a]),
                   labels.action_label(self.link, f, b, lang), desc(by_row[b]))]
+
+
+def _softmax(scores: dict[int, float]) -> dict[int, float]:
+    if not scores:
+        return {}
+    m = max(scores.values())
+    ex = {r: math.exp(v - m) for r, v in scores.items()}
+    tot = sum(ex.values())
+    return {r: v / tot for r, v in ex.items()}
 
 
 def _with_sub(r: Result) -> str:

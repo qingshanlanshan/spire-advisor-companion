@@ -20,6 +20,7 @@ from . import paths, wire
 from .modserver import ModServer
 from .proxy import Proxy
 from .recorder import Exchange, Recorder
+from .runlog import RunLog, list_runs
 from .settings import Settings
 from .web import WebServer
 
@@ -118,6 +119,10 @@ class App:
         # The page was closed (or stopped) while the game runs: the model is released, but the relay and the
         # mod's server keep serving the game until it closes. Opening the page again leaves this mode.
         self.detached = False
+        self.runlog: RunLog | None = None
+        self.job: Job | None = None  # one background analysis at a time (run review, lessons)
+        self.last_use = 0.0  # last review / lessons / deck request: counts as use for the idle stop
+        self._run_info: dict[tuple[str, int], dict] = {}
         try:
             from whatif.modlink import ModLink
 
@@ -347,8 +352,167 @@ class App:
     def api_settings_post(self, body: dict) -> dict:
         pub = self.settings.update(body)
         self.recorder.set_recording(bool(pub.get("record")), paths.project_dir() / "recordings")
+        if self.runlog is not None:
+            self.runlog.set_enabled(bool(pub.get("review_log")))
         self._state_cache = None
         return pub
+
+    # ------------------------------------------------------------------ deck check, run review, lessons
+    def in_use(self) -> bool:
+        """A review or lessons job runs, or the page asked for one in the last few minutes."""
+        return (self.job is not None and self.job.status == "running") or time.time() - self.last_use < 300
+
+    def api_deck(self, body: dict) -> dict:
+        self.last_use = time.time()
+        ex = self._exchange_for(body)
+        return self.get_engine().deck(ex, lang=str(self.settings.get("language")))
+
+    def _run_summary(self, p: Path) -> dict:
+        key = (p.name, p.stat().st_size)
+        if key not in self._run_info:
+            info: dict[str, Any] = {}
+            try:
+                from companion.recorder import read_recording
+                from whatif import labels
+
+                last = None
+                n = 0
+                for ex in read_recording(p):
+                    n += 1
+                    if ex.frame:
+                        last = ex
+                if last is not None and self.link is not None:
+                    info = labels.summary(self.link, self.link.parse(last.frame), str(self.settings.get("language")))
+                info["n"] = n
+            except Exception as e:  # noqa: BLE001
+                info = {"error": f"{type(e).__name__}: {e}"}
+            self._run_info = {k: v for k, v in self._run_info.items() if k[0] != p.name}
+            self._run_info[key] = info
+        return self._run_info[key]
+
+    def api_runs(self, query: dict | None = None) -> dict:
+        self.last_use = time.time()
+        out = []
+        from whatif import review as _rv  # noqa: F401  (fails early if the what-if code is broken)
+
+        for p in list_runs()[:40]:
+            st = p.stat()
+            s = self._run_summary(p)
+            out.append({"file": p.name, "time": _run_start(p) or st.st_mtime, "size": st.st_size, "character": s.get("character"),
+                        "act": s.get("act"), "floor": s.get("floor"), "n": s.get("n"), "error": s.get("error"),
+                        "reviewed": _review_path(p.name, str(self.settings.get("language"))).is_file()})
+        return {"runs": out, "logging": bool(self.settings.get("review_log"))}
+
+    def _start_job(self, kind: str, fn: Any) -> dict:
+        if self.job is not None and self.job.status == "running":
+            raise RuntimeError("another analysis is still running")
+        job = Job(kind)
+        self.job = job
+
+        def run() -> None:
+            try:
+                job.result = fn(job)
+                job.status = "done"
+            except Exception as e:  # noqa: BLE001
+                log.exception("%s failed", kind)
+                job.error, job.status = f"{type(e).__name__}: {e}", "error"
+
+        threading.Thread(target=run, name=kind, daemon=True).start()
+        return job.public()
+
+    def api_review(self, body: dict) -> dict:
+        self.last_use = time.time()
+        name = str(body.get("file") or "")
+        path = next((p for p in list_runs() if p.name == name), None)
+        if path is None:
+            raise RuntimeError("unknown run")
+        lang = str(self.settings.get("language"))
+        cached = _review_path(name, lang)
+        if cached.is_file() and not body.get("again"):
+            import json
+
+            try:
+                res = json.loads(cached.read_text(encoding="utf-8"))
+                if res.get("size") == path.stat().st_size:
+                    return {"kind": "review", "status": "done", "result": res}
+            except (OSError, ValueError):
+                pass
+
+        def work(job: Job) -> dict:
+            import json
+
+            from whatif import review
+
+            size = path.stat().st_size
+            res = review.review(self.get_engine(), path, lang, progress=job.step)
+            res["size"] = size
+            cached.parent.mkdir(parents=True, exist_ok=True)
+            cached.write_text(json.dumps(res, ensure_ascii=False), encoding="utf-8")
+            return res
+
+        return self._start_job("review", work)
+
+    def api_job(self, query: dict | None = None) -> dict:
+        if self.job is not None and self.job.status == "running":
+            self.last_use = time.time()
+        return self.job.public() if self.job is not None else {"status": "none"}
+
+    def api_lessons_get(self, query: dict | None = None) -> dict:
+        self.last_use = time.time()
+        from whatif import lessons
+
+        files = list_runs() + sorted((paths.project_dir() / "recordings").glob("*.sarec"))
+        return {"lessons": lessons.load_all(), "n_files": len(files)}
+
+    def api_lessons_build(self, body: dict) -> dict:
+        self.last_use = time.time()
+        lang = str(self.settings.get("language"))
+        character = body.get("character") or None
+
+        def work(job: Job) -> dict:
+            from whatif import lessons
+
+            files = list_runs() + sorted((paths.project_dir() / "recordings").glob("*.sarec"))
+            res = lessons.build(self.get_engine(), files, character, lang,
+                                progress=lambda stage, i, n: job.step(i, n, stage))
+            lessons.save(res)
+            return res
+
+        return self._start_job("lessons", work)
+
+
+def _run_start(p: Path) -> float | None:
+    """When a run log was started (its file name begins with YYYYmmdd-HHMMSS)."""
+    try:
+        return time.mktime(time.strptime(p.name[:15], "%Y%m%d-%H%M%S"))
+    except ValueError:
+        return None
+
+
+def _review_path(name: str, lang: str) -> Path:
+    return paths.companion_data_dir() / "reviews" / f"{name}.{lang}.json"
+
+
+class Job:
+    def __init__(self, kind: str) -> None:
+        self.kind = kind
+        self.status = "running"
+        self.done = 0
+        self.total = 0
+        self.stage = ""
+        self.result: Any = None
+        self.error = ""
+        self.started = time.time()
+
+    def step(self, done: int, total: int, stage: str = "") -> None:
+        self.done, self.total, self.stage = done, total, stage
+
+    def public(self) -> dict:
+        out = {"kind": self.kind, "status": self.status, "done": self.done, "total": self.total, "stage": self.stage,
+               "seconds": time.time() - self.started, "error": self.error}
+        if self.status == "done":
+            out["result"] = self.result
+        return out
 
 
 def _code_stamp() -> tuple:
@@ -463,18 +627,27 @@ def main(argv: list[str] | None = None) -> int:
     say(f"SpireAdvisor {inst.version} ({inst.source}) at {inst.dir}")
 
     recorder = Recorder()
+    runlog = RunLog(keep=int(settings.get("review_keep_runs") or 50), enabled=bool(settings.get("review_log")))
+    recorder.listeners.append(runlog.on_exchange)
     if args.record or settings.get("record"):
         recorder.set_recording(True, paths.project_dir() / "recordings")
         say(f"Recording traffic to {recorder.file_path}")
 
     # The page comes first, so it can show start-up progress; the model loads while the rest starts.
     app = App(settings, inst, recorder, None, None)
+    app.runlog = runlog
     web = WebServer(web_port, {
         "/api/state": app.api_state,
         "/api/settings": app.api_settings_get,
+        "/api/runs": app.api_runs,
+        "/api/job": app.api_job,
+        "/api/lessons": app.api_lessons_get,
     }, {
         "/api/compare": app.api_compare,
         "/api/why": app.api_why,
+        "/api/deck": app.api_deck,
+        "/api/review": app.api_review,
+        "/api/lessons": app.api_lessons_build,
         "/api/settings": app.api_settings_post,
         "/api/quit": app.api_quit,
         "/api/bye": app.api_bye,
@@ -566,7 +739,7 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     say(why + " The game isn't running; stopping.")
                     break
-            idle_s = idle.update(game)
+            idle_s = idle.update(game or app.in_use())  # reviewing past runs counts as use
             if idle_min > 0:
                 app.stop_at = (time.time() + idle_min * 60 - idle_s) if idle_s > 0 else None
                 if idle_s > idle_min * 60:
@@ -597,6 +770,7 @@ def main(argv: list[str] | None = None) -> int:
         if modserver is not None:
             modserver.stop()
         recorder.set_recording(False, paths.project_dir() / "recordings")
+        runlog.close()
     return 0
 
 

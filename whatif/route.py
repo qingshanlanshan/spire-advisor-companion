@@ -201,3 +201,27 @@ def path_counts(link: Any, e: EditableFrame, path: list[int]) -> dict[str, int]:
     names = [link.vname("enum:MapPointType", int(types[n])) for n in path]
     return {"elites": names.count("Elite"), "rests": names.count("RestSite"), "shops": names.count("Shop"),
             "unknown": names.count("Unknown"), "monsters": names.count("Monster")}
+
+
+_NODE_STATE = {"CURRENT": "current", "VISITED": "visited", "REACHABLE": "reachable"}
+
+
+def map_view(link: Any, e: EditableFrame) -> dict[str, Any]:
+    """The act map for drawing: nodes (row, col, type, state) and edges, with the mod's added edges to the boss."""
+    S = e.S
+    C, St = S.MapNodeCol, S.MapNodeState
+    nodes = e.tab(S.Table.MAP_NODES)
+    ch, boss = adjacency(e)
+    names_of = {int(getattr(St, k)): v for k, v in _NODE_STATE.items() if hasattr(St, k)}
+    second = int(S.MapNodeFlag.SECOND_BOSS)
+    out = []
+    for i in range(nodes.shape[0]):
+        if i != boss and int(nodes[i, int(C.FLAGS)]) & second:
+            continue  # a second boss is beyond this act's plan
+        out.append({"id": i, "row": int(nodes[i, int(C.ROW)]), "col": int(nodes[i, int(C.COL)]),
+                    "type": link.vname("enum:MapPointType", int(nodes[i, int(C.POINT_TYPE)])),
+                    "state": names_of.get(int(nodes[i, int(C.STATE)]), "")})
+    ids = {n["id"] for n in out}
+    edges = [[i, k] for i in sorted(ids) for k in ch[i] if k in ids]
+    cur = next((n["id"] for n in out if n["state"] == "current"), -1)
+    return {"nodes": out, "edges": edges, "current": cur, "boss": boss}

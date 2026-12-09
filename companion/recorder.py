@@ -57,25 +57,32 @@ def parse_exchange(seq: int, req: bytes, rep: bytes, t0: float, t1: float) -> Ex
 
 
 def read_recording(path: Path) -> Iterator[Exchange]:
-    with open(path, "rb") as f:
-        if f.read(len(MAGIC)) != MAGIC:
-            raise ValueError(f"{path} is not a companion recording")
-        seq = 0
-        while True:
-            head = f.read(_REC.size)
-            if len(head) < _REC.size:
-                return
-            t0, t1, n = _REC.unpack(head)
-            req = f.read(n)
-            mb = f.read(_U32.size)
-            if len(req) < n or len(mb) < _U32.size:
-                return  # last record still being written
-            (m,) = _U32.unpack(mb)
-            rep = f.read(m)
-            if len(rep) < m:
-                return
-            seq += 1
-            yield parse_exchange(seq, req, rep, t0, t1)
+    """Exchanges of a recording (``.sarec``) or a run log (``.sarec.gz``, possibly still being written)."""
+    import gzip
+
+    opener = gzip.open if str(path).endswith(".gz") else open
+    with opener(path, "rb") as f:
+        try:
+            if f.read(len(MAGIC)) != MAGIC:
+                raise ValueError(f"{path} is not a companion recording")
+            seq = 0
+            while True:
+                head = f.read(_REC.size)
+                if len(head) < _REC.size:
+                    return
+                t0, t1, n = _REC.unpack(head)
+                req = f.read(n)
+                mb = f.read(_U32.size)
+                if len(req) < n or len(mb) < _U32.size:
+                    return  # last record still being written
+                (m,) = _U32.unpack(mb)
+                rep = f.read(m)
+                if len(rep) < m:
+                    return
+                seq += 1
+                yield parse_exchange(seq, req, rep, t0, t1)
+        except EOFError:  # a gzip file whose run is still going (no end marker yet)
+            return
 
 
 class Recorder:

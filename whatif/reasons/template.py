@@ -36,6 +36,20 @@ def factor_phrase(f: dict[str, Any], facts: dict[str, Any], lang: str) -> str:
     }.get(k, label)
 
 
+
+def cf_phrase(f: dict[str, Any], facts: dict[str, Any], lang: str) -> str:
+    """The made-up change behind a factor, as a condition: "with no gold", "without the Bulk Up+"."""
+    k, label = f.get("kind", ""), f["label"]
+    hp, mx = facts.get("hp"), facts.get("max_hp")
+    full = hp is None or mx is None or hp < mx
+    if lang == "zh":
+        return {"card": f"没有{label}时", "relic": f"没有{label}时", "potion": f"没有{label}时",
+                "hp": "满血时" if full else "半血时", "gold": "没有金币时", "hand": f"手牌中没有{label}时",
+                "power": f"没有{label}时"}.get(k, f"没有{label}时")
+    return {"card": f"without the {label}", "relic": f"without {label}", "potion": f"without {label}",
+            "hp": "at full HP" if full else "at half HP", "gold": "with no gold",
+            "hand": f"without {label} in your hand", "power": f"without {label}"}.get(k, f"without {label}")
+
 def _join(items: list[str], lang: str) -> str:
     if lang == "zh":
         return "和".join(items) if len(items) <= 2 else "、".join(items[:-1]) + "和" + items[-1]
@@ -80,8 +94,21 @@ def render(facts: dict[str, Any], lang: str = "en") -> str:
     sign = 1.0 if gap >= 0 else -1.0
     facs = [f for f in facts.get("factors", []) if abs(float(f["effect"])) > 1e-6]
     pros = sorted([f for f in facs if sign * float(f["effect"]) > 0], key=lambda f: -abs(float(f["effect"])))[:2]
+    if len(pros) == 2 and abs(float(pros[1]["effect"])) < 0.4 * abs(float(pros[0]["effect"])):
+        pros = pros[:1]  # name a second reason only when it is of the same order as the first
     cons = sorted([f for f in facs if sign * float(f["effect"]) < 0], key=lambda f: -abs(float(f["effect"])))[:1]
-    if pros and not small:
+    cons = [f for f in cons if abs(float(f["effect"])) >= 0.2 * abs(gap)]  # only a counter-pull that matters
+    if small:  # within noise: naming reasons would explain noise
+        pros, cons = [], []
+    if pros and abs(float(pros[0]["effect"])) > abs(gap):  # without the top reason the other option would win
+        top = pros[0]
+        fp, cf = factor_phrase(top, facts, lang), cf_phrase(top, facts, lang)
+        if zh:
+            out.append(f"{winner}领先主要是因为{fp}：{cf}，" + (f"{loser}会反超。" if win else f"模型会改选{loser}。"))
+        else:
+            out.append(f"{_cap(winner)} comes out ahead mainly because of {fp}: {cf}, "
+                       + (f"{loser} would come out ahead instead." if win else f"the model would pick {loser} instead."))
+    elif pros:
         names = _join([factor_phrase(f, facts, lang) for f in pros], lang)
         if win:
             amounts = _join([f"{_pts(float(f['effect'])):.1f}" for f in pros], lang)
@@ -92,10 +119,6 @@ def render(facts: dict[str, Any], lang: str = "en") -> str:
             out.append(f"{winner}更好主要是因为{names}；去掉它们，这个倾向会明显减弱。" if zh else
                        f"{winner[:1].upper() + winner[1:]} comes out ahead mainly because of {names}; "
                        f"without them the preference weakens noticeably.")
-    elif pros and small:
-        out.append(f"{factor_phrase(pros[0], facts, lang)}略微有利于{winner}。" if zh else
-                   f"{factor_phrase(pros[0], facts, lang)[:1].upper() + factor_phrase(pros[0], facts, lang)[1:]} "
-                   f"tips it slightly towards {winner}.")
     if cons:
         c = cons[0]
         if win:
@@ -133,9 +156,11 @@ def row_line(lang: str, is_best: bool, vs: str, gap: float, factors: list[Any], 
     from ..i18n import w
 
     zh = lang == "zh"
-    noise = w(lang, "noise") if abs(gap) < SMALL_WIN else ""
-    pros = [f for f in factors if f.effect >= MIN_EFFECT]
-    cons = [f for f in factors if f.effect <= -MIN_EFFECT]
+    small = abs(gap) < SMALL_WIN
+    noise = w(lang, "noise") if small else ""
+    # within noise the options can't be ranked, so no reason is named for the order either
+    pros = [] if small else [f for f in factors if f.effect >= MIN_EFFECT]
+    cons = [] if small else [f for f in factors if f.effect <= -MIN_EFFECT]
     pros.sort(key=lambda f: -f.effect)
     cons.sort(key=lambda f: f.effect)
 
@@ -160,3 +185,34 @@ def row_line(lang: str, is_best: bool, vs: str, gap: float, factors: list[Any], 
             parts.append(w(lang, "line_in_favour", ph(pros[0]) if zh else factor_phrase(
                 {"label": pros[0].label, "kind": pros[0].kind}, facts, lang)))
     return ("" if zh else " ").join(parts)
+
+
+MAP_MIN = 0.05  # a change of at least 5 points in the model's pick share is named
+
+
+def map_line(lang: str, row: int, best: int, p: dict[int, float], alt: list[tuple[Any, dict[int, float]]],
+             labels_: dict[int, str], facts: dict[str, Any]) -> str:
+    """One line for a map option: the single change that moves the model's own pick the most.
+
+    ``p``: the model's share of every next node now; ``alt``: (ablation with .label / .kind, the shares after
+    that change). Win chances aren't used on the map: the room itself can't be simulated.
+    """
+    from ..i18n import w
+
+    now = p[row]
+    if row == best:  # the change that lowers the pick's share most
+        cand = min(alt, key=lambda a: a[1][row] - now, default=None)
+        moved = cand is not None and now - cand[1][row] >= MAP_MIN
+    else:  # the change that raises this option's share most
+        cand = max(alt, key=lambda a: a[1][row] - now, default=None)
+        moved = cand is not None and cand[1][row] - now >= MAP_MIN
+    if not moved:
+        return w(lang, "map_nothing")
+    ab, after = cand
+    f = {"label": ab.label, "kind": ab.kind}
+    fp, cf = factor_phrase(f, facts, lang), cf_phrase(f, facts, lang)
+    top = max(after, key=lambda r: after[r])
+    a, b = 100 * now, 100 * after[row]
+    if row == best:
+        return w(lang, "map_flip", fp, cf, labels_[top], a, b) if top != row else w(lang, "map_lean", fp, cf, a, b)
+    return w(lang, "map_other_flip", fp, cf, a, b) if top == row else w(lang, "map_other_lean", fp, cf, a, b)
