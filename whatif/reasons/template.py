@@ -95,11 +95,11 @@ def render(facts: dict[str, Any], lang: str = "en") -> str:
         ov, vv = facts.get("option_value"), facts.get("versus_value")
         both = ov is not None and vv is not None
         if small:
-            out.append(f"模型认为{opt}和{vs}几乎一样（相差 {100 * gap:+.1f} 个胜率百分点），选哪个都可以。" if zh else
+            out.append(f"模型认为{opt}和{vs}几乎一样（胜率相差 {100 * gap:+.1f}%），选哪个都可以。" if zh else
                        f"The model sees {opt} and {vs} as almost even ({100 * gap:+.1f} win-chance points), so either is reasonable.")
         elif zh:
             word = "多" if gap > 0 else "少"
-            out.append(f"模型估计{opt}比{vs}{word}约 {_pts(gap):.1f} 个胜率百分点"
+            out.append(f"模型估计{opt}的胜率比{vs}{word}约 {_pts(gap):.1f}%"
                        + (f"（{100 * ov:.0f}% 对 {100 * vv:.0f}%）。" if both else "。"))
         else:
             word = "more" if gap > 0 else "fewer"
@@ -137,7 +137,7 @@ def render(facts: dict[str, Any], lang: str = "en") -> str:
         names = _join([factor_phrase(f, facts, lang) for f in pros], lang)
         if win:
             amounts = _join([f"{_pts(float(f['effect'])):.1f}" for f in pros], lang)
-            out.append(f"{winner}更好主要是因为{names}：去掉它们，差距会分别缩小约 {amounts} 个百分点。" if zh else
+            out.append(f"{winner}更好主要是因为{names}：去掉它们，差距会分别缩小约 {amounts}（%）。" if zh else
                        f"{winner[:1].upper() + winner[1:]} comes out ahead mainly because of {names}: "
                        f"without them the gap shrinks by about {amounts} points.")
         else:
@@ -157,7 +157,7 @@ def render(facts: dict[str, Any], lang: str = "en") -> str:
     elif cons:
         c = cons[0]
         if win:
-            out.append(f"{factor_phrase(c, facts, lang)}则有利于{loser}（约 {_pts(float(c['effect'])):.1f} 个百分点）。" if zh else
+            out.append(f"{factor_phrase(c, facts, lang)}则有利于{loser}（约 {_pts(float(c['effect'])):.1f}%）。" if zh else
                        f"{factor_phrase(c, facts, lang)[:1].upper() + factor_phrase(c, facts, lang)[1:]} pulls the other "
                        f"way, towards {loser} (about {_pts(float(c['effect'])):.1f} points).")
         else:

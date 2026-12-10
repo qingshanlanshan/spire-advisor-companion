@@ -22,6 +22,7 @@ _SCREEN_GLOBALS = ("KIND_SUB", "PROMPT_KEY", "PROMPT_SOURCE_CAT", "PROMPT_SOURCE
                    "TREASURE_PHASE", "CARD_REWARD_FLAGS", "BUNDLE_FLAGS", "CONFIRM_KEY", "CRYSTAL_DIVINATIONS",
                    "CRYSTAL_TOOL", "SEL_ENCHANT_ID", "SEL_ENCHANT_AMOUNT")
 OWNED = 1  # RELICS / POTIONS zone of items the player holds (verified on recorded frames)
+_HELD_STATUS = 2  # RELICS.STATUS of a held relic out of combat (every held relic of the recorded screens)
 
 
 class StateError(RuntimeError):
@@ -272,6 +273,47 @@ def add_relic_from(e: EditableFrame, src: EditableFrame, src_row: int) -> None:
     r[int(R.SEAT)] = 0
     r[int(R.POS)] = int(owned[:, int(R.POS)].max()) + 1 if owned.shape[0] else 0
     r[int(R.VAR_OFF)], r[int(R.VAR_CNT)] = -1, 0
+    _insert_owned(e, S.Table.RELICS, r, vars_, before=lambda x: int(x[int(R.ZONE)]) > OWNED)
+
+
+def relic_catalog(link: Any) -> dict:
+    return _catalog(str(Path(link.vocab_dir) / "catalog.json")).get("relic", {})
+
+
+def add_new_relic(e: EditableFrame, relic_id: int) -> None:
+    """Give the player a relic built from the mod's catalog, the way the game encodes a held relic (checked
+    against the held relics of the recorded screens, tests/test_pickup.py)."""
+    S, link = e.S, e.link
+    R, V = S.RelicCol, S.VarCol
+    ent = relic_catalog(link).get(str(int(relic_id)))
+    if ent is None:
+        raise StateError(f"relic {relic_id} is not in the catalog")
+    owned = e.tab(S.Table.RELICS)
+    r = np.zeros(e.sp.n_cols[int(S.Table.RELICS)], np.int32)
+    r[int(R.SEAT)] = 0
+    r[int(R.ZONE)] = OWNED
+    r[int(R.POS)] = int(owned[:, int(R.POS)].max()) + 1 if owned.shape[0] else 0
+    r[int(R.RELIC_ID)] = int(relic_id)
+    r[int(R.COUNTER)] = -1
+    r[int(R.STATUS)] = _HELD_STATUS
+    r[int(R.VAR_OFF)], r[int(R.VAR_CNT)] = -1, 0
+    nv = e.sp.n_cols[int(S.Table.VARS)]
+    rows = []
+    for name, x in (ent.get("vars") or {}).items():
+        if not isinstance(x, dict) or not x.get("printed"):
+            continue
+        try:
+            vid = int(link.vocab.id("var_name", name))
+        except Exception:  # noqa: BLE001
+            continue
+        q = np.zeros(nv, np.int32)
+        q[int(V.OWNER_TABLE)] = int(S.Table.RELICS)
+        q[int(V.TARGET_ROW)] = -1
+        q[int(V.VAR_ID)] = vid
+        q[int(V.SHOWN)] = q[int(V.BASE)] = q[int(V.ENCHANTED)] = int(x.get("base", 0))
+        rows.append(q)
+    rows.sort(key=lambda q: int(q[int(V.VAR_ID)]))
+    vars_ = np.stack(rows) if rows else np.zeros((0, nv), np.int32)
     _insert_owned(e, S.Table.RELICS, r, vars_, before=lambda x: int(x[int(R.ZONE)]) > OWNED)
 
 

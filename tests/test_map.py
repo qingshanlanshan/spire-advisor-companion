@@ -102,8 +102,9 @@ def test_map_compare(link, engine, run_exchanges):
                 assert r["pwin"] is None and r["vs_best"] is None  # win chances don't rank the next step
                 assert r["nodes"] and r["nodes"][-1] == res["map"]["boss"] and len(r["path"]) == len(r["nodes"])
                 assert set(r["nodes"]) <= ids
-                if len(shares) >= 2:
-                    assert r["reason"] and "{" not in r["reason"]
+                assert "{" not in r["reason"]
+                if len(shares) >= 2 and r["share"] == max(shares):  # the others: only if something holds them back
+                    assert r["reason"]
             if res.get("pick_row") is not None:
                 pick = next(r for r in res["rows"] if r["row"] == res["pick_row"])
                 assert res["summary"] and "{" not in res["summary"]

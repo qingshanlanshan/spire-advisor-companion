@@ -6,18 +6,37 @@ the mod's own model.
 
 - **Route plan:** when you open the map, the act map with the route the model plans from here to the
   boss, the route after each other next node (elites / rests / shops / `?` on the way), and why the model
-  goes that way (e.g. "You have 233 gold to spend").
+  goes that way (e.g. "You have 233 gold to spend"). The rooms you can go to next are numbered 1, 2, 3 from
+  left to right on the map, and the rows use the same numbers ("Room 2 · Elite"). Below it, your run's **top three strengths and
+  weaknesses** in win-chance points ("Bulk Up+ +6.5", "Short on card draw −2.5", "Missing HP (41/75)"),
+  whether the deck is **ready for this act's elites**, and for a next room that is a fight, what such
+  fights have cost you this act ("Elites this act so far: 15 HP lost on average (3 fights); the model
+  expected 18").
 - **Card rewards:** why the model takes this card over the others, in words: "Your deck is short on energy
   cards; this fills that gap", "Works with your Trash to Treasure", "Your HP is low (41/75)", "Good
   against this act's boss, Vantom", "Helps with the elites still on the map", what to build towards
   ("Gets better as you add more Shiv cards"), and why the others lose ("Brings orb cards, which this deck
   wants least right now"). Also each card's rank among every card a reward can offer your character
   ("#12 of 86 for this deck") and which kinds of cards the deck wants most and least.
-- **Events:** why the model picks the option it does (your HP, gold, a card or relic, the boss).
-- **Card choices** outside combat (remove, upgrade, transform, choose a card, ...): the same, for each card.
+- **Events:** why the model picks the option it does (your HP, gold, a card or relic, the boss). An
+  Ancient's relic choices are shown by their relics ("Touch of Orobas (Cracked Core → Infused Core)",
+  "Blood-Soaked Rose + Enthralled"), not as three "Relic Option"s.
+- **Upgrades:** the top three cards to upgrade, best first, each with what the upgrade changes ("Upgrade:
+  Block 3 → 5, loses Exhaust") and why the model wants it ("Works with your Trash to Treasure", "Your deck
+  has few block cards, so a stronger one counts for more"), and whether the pick is clearly ahead or a close
+  call.
+- **Other card choices** outside combat (remove, transform, choose a card, ...): the same reasons, for each
+  card.
+- **Win-chance bars:** on card rewards, upgrades, removals and an Ancient's relics, a bar for each choice:
+  how much it changes the model's win chance against Skip (or changing nothing), green to the right for a
+  gain and red to the left for a loss, with the points ("+2.1 points"). The win chance itself isn't shown:
+  SpireAdvisor already shows it.
+- **Fights:** the HP the model predicts the whole fight will cost, as predicted when it began and now (from
+  how it's going), and what it has actually cost so far. Afterwards the card reward and the map say what the last fight cost and what was expected.
 - **Deck check:** when you open your deck, what the deck relies on and what the model would like added
   or removed, each measured by changing the deck and asking the model again.
-- Every panel can be turned off. English or 中文 (Chinese names are the game's own translations).
+- Every panel and every extra (strengths, readiness, fight HP, bars, ...) is its own switch. English or 中文
+  (Chinese names are the game's own translations).
 
 It never changes the SpireAdvisor mod or its models, and your in-game advice stays exactly the same.
 
@@ -49,10 +68,12 @@ Companion ──► overlay window over the game, and a settings page at http://
   game (`affects_gameplay: false`) and never touches SpireAdvisor's folder.
 - **Overlay.** A see-through box on top of the game. It never takes the focus from the game, and it shows
   only while the game is in front. **Drag it** anywhere; it stays there (double-click its top to put it
-  back). Its header is always there, even with nothing else to show: the companion's name and version, and
+  back). A panel taller than the box **scrolls with the mouse wheel** over it (the header stays; a thin bar on
+  the right shows where you are). The game doesn't get that wheel, as long as Windows' "Scroll inactive
+  windows when I hover over them" is on (the default). Its header is always there, even with nothing else to show: the companion's name and version, and
   its state (SpireAdvisor's version, the model loading or on the GPU, any problem). **⚙** on the header
-  shows the settings in the box; **⚙** again goes back. No odds or percentages: SpireAdvisor already shows
-  them, so the box only says why.
+  shows the settings in the box; **⚙** again goes back. No pick odds or win chance: SpireAdvisor already
+  shows them, so the box says why, and how much each choice changes the win chance.
 - **Any start order.** The game and the companion start in any order, and the companion never opens the
   game. If the game was first, its mod is already running its own server on port 47800: the companion
   stops that one server (it checks the command line and stops nothing else) and listens in its place.
@@ -122,12 +143,15 @@ starts the companion.
    | When | Panel |
    |---|---|
    | You choose your next room, or open the map | **Route plan** (opened during a fight: the plan from your last map choice, marked with its floor) |
-   | A card reward | **Card reward**: the model's pick and reasons, each card's rank for your deck, what the deck wants |
+   | You choose your next room, or open the map | (also) your run's strengths and weaknesses, readiness for the elites, HP that fights like the next rooms have cost |
+   | A card reward | **Card reward**: the model's pick and reasons, each card's rank for your deck, what the deck wants, a win-chance bar per card |
    | An event | **Event**: each option, and why the model picks the one it does |
-   | Choosing cards outside combat (remove, upgrade, transform, ...) | **Card choice**: each card, and why |
+   | Upgrading a card (campfire, events) | **Upgrade a card**: the top three, what each upgrade changes, why, and a win-chance bar each |
+   | A fight | **Fight**: expected HP loss at the start and now, and HP lost so far |
+   | Choosing cards outside combat (remove, transform, ...) | **Card choice**: each card, and why |
    | You open your deck | **Deck check**: what the deck relies on and what the model would like |
 
-   Nothing shows in combat, in shops and at campfires, or when an event has only one way on.
+   Nothing shows in shops and at campfires, or when an event has only one way on.
 
 The settings page also shows the same panel ("On screen now"), so you can read it on a second screen.
 
@@ -140,7 +164,37 @@ cards offered: a change that makes every card better than skipping says nothing 
 starting cards and relics (Strikes, Defends, ...), their upgraded versions and relics that only act on
 pickup are never named, since every run has them. "Wants most / least right now" comes from scoring every
 card a reward can offer you. The boss and the elites ahead rarely change a card pick, so they appear only
-when they do. Other options get a line only when something real holds them back.
+when they do. Other options get a line only when something real holds them back. On an upgrade screen each
+of the top three cards gets its own reasons, measured the same way; a change that takes a card off the screen
+(your Holograms, when a Hologram could be upgraded) is read on the cards both screens still have.
+
+**Win-chance bars** come from the model's P(win) head. Each bar is the win chance after a choice minus the
+win chance after Skip (on other screens: after changing nothing), where "after" means the map right after
+leaving the room with that choice made (the card added or upgraded, the relic taken), so it leaves out
+what happens in the room itself. A relic's pickup effect is added when it can be (the Cursed Pearl's 333
+gold, a relic's extra max HP, the curse or card an option names, a starter swap). When it is random (Small
+Capsule's relic, Sand Castle's upgrades), the bar is the average over every possible result, or a fixed
+sample of 48 when there are more than 128, and says how many. When you choose upgrades (Yummy Cookie's 4,
+Pomander's 1), it upgrades the cards whose upgrade alone raises the model's win chance most, and names them.
+When it is another choice or comes from a pool we can't read (a choice of rare cards, random curses), the option gets no bar and says so, since the model
+would otherwise judge the relic without what it gives. All bars of a panel share
+one scale. Differences under about a point are noise.
+
+**Strengths, weaknesses and readiness** are measured on the map the same way as reasons: a card group,
+relic, potion or your gold taken away (a strength when that costs points; a weakness when the run would do
+better without it), your HP set to full ("Missing HP"), two more cards of one kind ("Short on card draw"),
+the act's boss swapped for the others ("Hard matchup"), and the elites left on the map made normal fights.
+If that lowers the win chance, the deck is ready for them (it wants their relics); if it raises it, it
+isn't. Each is measured alone, so the points don't add up. It takes about a second on the GPU, with the
+route plan.
+
+**Fight HP.** Every reply SpireAdvisor gives in a fight carries the model's predicted HP after the fight;
+the companion reads it from the traffic, so this costs nothing. The first one is the expectation at the
+start, the latest one the expectation now. A fight can't be predicted before it starts (the monsters and
+your draws aren't known), so a next room that is a fight gets the average of what fights of that kind
+(normal, elite, boss) have cost you in this act, or, early in the act, in the same act of your logged runs
+with the same character. On recorded runs the prediction was off by about 6% of max HP on average, and too
+pessimistic on bosses.
 
 **Route plan.** There are no win chances on the map: the next room itself (the fight, the event) can't be
 simulated, and it is most of the difference. The model's pick already weighs the room; the planned
@@ -163,7 +217,9 @@ is handy for seeing what it does.
 ## Settings
 
 In the game (⚙ on the box) and on the page: language (English / 中文); each panel (route plan,
-card-reward reasons, the card ranking, event reasons, card-choice reasons, deck check) on or off; text size;
+card-reward reasons, the card ranking, event reasons, card-choice reasons, deck check, fight HP) on or off;
+each extra on its own (strengths and weaknesses, readiness for the elites, HP lost in fights like the next
+rooms, win-chance bars; all on by default); text size;
 opacity; putting the box back in its place; and how many game logs to keep. There is no switch that could
 leave you without a way back: the companion always starts with the game, and the box's header (with ⚙)
 stays even with every panel off. In Chinese, card, relic, potion and event names come from your installed game
@@ -188,8 +244,12 @@ mod's Python in `%USERPROFILE%\.spireadvisor`.
 
 ## Limits
 
-- Measurements of the model on made-up states, not simulations. Fights, `?` rooms and relic or potion
-  pickup effects are not simulated.
+- Measurements of the model on made-up states, not simulations. Fights and `?` rooms are not simulated.
+  Of what a relic does on pickup, gold, max HP, healing, the cards an option names, random relics,
+  upgrades and cards, and upgrades you choose are added. A relic that gives a choice of cards or
+  enchantments, or something random from a pool we can't read (random curses, potions), gets no bar. A random relic's rarity uses the wiki's general odds (50% Common,
+  33% Uncommon, 17% Rare); the game doesn't show them. The HP a next fight will cost is the average of past fights of that
+  kind, not a prediction for that fight.
 - Planned routes keep HP, deck and gold as they are now, so the far end of a route is the least certain.
 - The card ranking scores unupgraded cards in one offer slot. Cards of other pools (colorless, other
   characters) aren't ranked.
@@ -279,13 +339,17 @@ recorded yet are skipped.
 
 SpireAdvisor Companion 是《杀戮尖塔 2》SpireAdvisor 模组的伴侣程序：用模组自己的模型，在游戏画面上方的浮层里说明模型**为什么**这样选。
 
-- **路线规划**：打开地图时，显示本幕地图、模型到 Boss 的计划路线、先走其他节点时的路线（途经的精英、休息、商店、问号数量），以及模型为什么这样走（例如“你有 233 金币可以花”）。
+- **路线规划**：打开地图时，显示本幕地图、模型到 Boss 的计划路线、先走其他节点时的路线（途经的精英、休息、商店、问号数量），以及模型为什么这样走（例如“你有 233 金币可以花”）。下一步能去的房间在地图上从左到右编号 1、2、3，下面各行用同样的编号（“房间 2 · 精英”）。下方还有这局的**三大优势和三大弱点**（以胜率 % 计，如“暴涨+ +6.5”“缺过牌 −2.5”“生命不满（41/75）”）、是否**准备好面对本幕的精英**，以及下一个房间是战斗时，本幕这类战斗平均让你损失了多少生命（“本幕到目前为止的精英：平均损失 15 点生命（3 场），模型预计 18”）。
 - **卡牌奖励**：用文字说明模型为什么选这张而不是其他的：“你的牌组缺能量牌，这张正好补上”“和你的化废为宝配合”“你的生命值偏低（41/75）”“适合对付本幕首领”“有助于应对地图上剩下的精英”，今后该往哪个方向构筑（“牌组里小刀牌越多，它越强”），以及其他选项为什么输（“带来充能球牌，而这副牌现在最不想要这个”）。另外还有每张牌在你角色所有可能出现的卡牌中对这副牌的排名，以及这副牌最想要和最不想要的牌的种类。
 - **事件**：模型为什么选这个选项（生命、金币、某张牌或遗物、首领）。
-- **选择卡牌**（战斗外的删除、升级、变化、选牌……）：同样说明每张牌的理由。
-- **理由怎么来的**：每条理由都是测出来的：在当前画面的副本里只改一样东西（你的一组牌或遗物、药水、生命、金币、多两张某类牌、换成本幕其他首领、把剩下的精英换成普通怪），再让模型判断一次。只有明显改变选择的才会写出来；卡牌奖励中还必须改变这张牌相对跳过的评分，并且比其他奖励牌更受影响。初始牌和初始遗物（打击、防御……）、它们的升级版以及只在拾取时生效的遗物不会被列为理由。浮层里不显示概率或百分比：SpireAdvisor 已经显示了。
+- **事件**中古神（Ancient）的遗物选项按遗物名显示（如“欧洛巴斯之触（破损核心 → 注能核心）”“血染玫瑰 + 执迷”），不再是三个“遗物选项”。
+- **升级卡牌**：列出最值得升级的三张牌，每张说明升级改变了什么（“升级后：格挡 3 → 5，去掉消耗”）和模型为什么想升级它（“和你的化废为宝配合”“你的牌组格挡牌不多，所以强化这张更有用”），以及首选是明显领先还是不相上下。
+- **其他选择卡牌**（战斗外的删除、变化、选牌……）：同样说明每张牌的理由。
+- **胜率条**：在卡牌奖励、升级、删牌和古神遗物上，每个选择一根条：相对于跳过（或不做改变）它让模型估计的胜率变化多少，增加为绿色向右，减少为红色向左，并标出数值（“+2.1%”）。不显示胜率本身：SpireAdvisor 已经显示了。遗物的拾取效果能构造时会加上（诅咒珍珠的 333 金币、增加的最大生命、选项写明的诅咒或卡牌、初始遗物的替换）；拾取效果是随机的时（小型扭蛋的随机遗物、沙堡的随机升级），条形是所有可能结果的平均（超过 128 种时取固定的 48 种样本），并注明种数；要自己选升级时（美味饼干的 4 张、橙型香盒的 1 张），升级单独升级后让模型胜率涨得最多的牌，并写出是哪几张；随机遗物的稀有度按维基的一般概率（普通 50%、罕见 33%、稀有 17%）。拾取效果是其他选择或来自无法读取的池时（从几张稀有牌中选一张、随机诅咒），这个选项不显示条形并注明原因。不到约 1% 可视为噪声。
+- **战斗**：模型预计整场战斗会损失多少生命（开战时的预计和现在根据战况的预计），以及到目前为止实际损失了多少。战斗结束后，卡牌奖励和地图上会显示上一场战斗的实际损失和预计损失。战斗前无法预测（怪物和抽牌未知），所以下一个房间的数字是本幕这类战斗（普通、精英、首领）的平均值；本幕还没有时，用你记录的同角色对局中同一幕的平均值。
+- **理由怎么来的**：每条理由都是测出来的：在当前画面的副本里只改一样东西（你的一组牌或遗物、药水、生命、金币、多两张某类牌、换成本幕其他首领、把剩下的精英换成普通怪），再让模型判断一次。只有明显改变选择的才会写出来；卡牌奖励中还必须改变这张牌相对跳过的评分，并且比其他奖励牌更受影响。初始牌和初始遗物（打击、防御……）、它们的升级版以及只在拾取时生效的遗物不会被列为理由。浮层里不显示选择概率和胜率：SpireAdvisor 已经显示了。
 - **牌组检查**：打开牌组时，显示这副牌依赖什么、模型还想加入或删掉什么，每一项都是改动牌组后让模型重新打分得到的。
-- **游戏内设置**：点浮层上的 **⚙**，设置直接显示在浮层里：语言、每个面板的开关（关闭的面板不会计算）、文字大小、不透明度、把浮层放回原位、保留的游戏日志数。浮层可以**拖动**到任意位置并会记住（双击顶部回到原位）。浮层顶部始终显示伴侣程序的名称、版本和状态（SpireAdvisor 版本、模型是否在加载或已在 GPU 上、出现的问题），即使没有面板也会显示；点 **⚙** 打开设置，再点一次 **⚙** 返回。浮层不会抢走游戏的焦点，只在游戏处于前台时显示。
+- **游戏内设置**：点浮层上的 **⚙**，设置直接显示在浮层里：语言、每个面板的开关（关闭的面板不会计算）、每项附加内容各自的开关（优势和弱点、是否准备好面对精英、下一个房间这类战斗的生命损失、战斗中的生命损失、胜率条；默认都打开）、文字大小、不透明度、把浮层放回原位、保留的游戏日志数。浮层可以**拖动**到任意位置并会记住（双击顶部回到原位）。面板比浮层高时，把鼠标放在浮层上**用滚轮滚动**（顶部保持不动，右侧细条显示位置）；只要 Windows 的“悬停时滚动非活动窗口”是打开的（默认打开），游戏就不会收到这次滚动。浮层顶部始终显示伴侣程序的名称、版本和状态（SpireAdvisor 版本、模型是否在加载或已在 GPU 上、出现的问题），即使没有面板也会显示；点 **⚙** 打开设置，再点一次 **⚙** 返回。浮层不会抢走游戏的焦点，只在游戏处于前台时显示。
 - **游戏日志**：始终记录模组被询问的每个画面，每局一个压缩文件（整局约 1 MB），保存在 `%LOCALAPPDATA%\SpireWhatIf\logs`，默认保留最新 10 个（可设 1–50）。只保存在本机。
 - **桥接模组**：`install.py` 会在游戏的 `mods` 文件夹里装一个我们自己的小模组 `SpireAdvisorCompanionBridge`（单独的文件夹，不改动 SpireAdvisor，不影响游戏玩法）。它像 SpireAdvisor 启动自己的服务器那样，**随游戏在后台启动伴侣程序**（游戏关闭时伴侣程序也会停止），并把“哪些界面打开着”发给本机的伴侣程序。它只在 SpireAdvisor 加载时工作：清单里声明依赖 SpireAdvisor，没有 SpireAdvisor 时游戏不会加载它。安装后请重启一次游戏。
 - **网页**：双击桌面上的 **SpireAdvisor Companion** 或打开 http://127.0.0.1:47801/，可以看到同样的设置和当前面板（桌面快捷方式也可以不开游戏单独启动伴侣程序）。游戏和伴侣程序谁先启动都可以，伴侣程序不会打开游戏。

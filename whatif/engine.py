@@ -35,7 +35,7 @@ def _drop_stale_siblings() -> None:
 
 _drop_stale_siblings()
 
-from . import concepts, factors, labels, names, options, probes, route, states, wants  # noqa: E402
+from . import concepts, factors, labels, names, options, pickup, probes, route, states, status, upgrades, wants  # noqa: E402
 from .frame_edit import EditableFrame  # noqa: E402
 from .i18n import w  # noqa: E402
 from .reasons import concept_text, template, why  # noqa: E402
@@ -98,6 +98,16 @@ class Analysis:
     pick: dict[int, float] = field(default_factory=dict)  # map, card reward: row -> model score on the real screen
     pick_alt: list[tuple[factors.Ablation, dict[int, float]]] = field(default_factory=list)  # the same per change
     wants: wants.Wants | None = None  # card reward: every pool card scored in this reward
+    now: tuple[float, float] | None = None  # the real screen's win chance and expected floors
+
+
+def _chosen_label(link: Any, e: EditableFrame, lang: str) -> str:
+    """The upgrades picked for an option, by name ("Bash+, Defend+ ×2")."""
+    n: dict[tuple[int, int], int] = {}
+    for cid, lvl, _ in e.chosen_upgrades:
+        n[(cid, lvl + 1)] = n.get((cid, lvl + 1), 0) + 1
+    sep = "、" if lang == "zh" else ", "
+    return sep.join(names.card(link, cid, lvl, lang) + (f" ×{k}" if k > 1 else "") for (cid, lvl), k in n.items())
 
 
 class Engine:
@@ -174,7 +184,7 @@ class Engine:
                     x = an.src.copy()
                     ab.edit(x)
                     cur = [x.current_row(A, r) for r in rows]
-                    if min(cur) < 0:
+                    if sum(c >= 0 for c in cur) < 2:  # the change may take options away (a card to upgrade)
                         continue
                     frames.append(x.frame())
                     used.append((ab, cur))
@@ -186,8 +196,9 @@ class Engine:
     def _store_pick(an: Analysis, rows: list[int], evs: list[Any], used: list[tuple[factors.Ablation, list[int]]]) -> None:
         """``evs``: the real screen first, then one per change, as ``_pick_frames`` built them."""
         an.pick = {r: float(evs[0].logits[r]) for r in rows}
-        an.pick_alt = [(ab, {r: float(evs[1 + k].logits[c]) for r, c in zip(rows, cur)})
+        an.pick_alt = [(ab, {r: float(evs[1 + k].logits[c]) for r, c in zip(rows, cur) if c >= 0})
                        for k, (ab, cur) in enumerate(used)]
+        an.now = (float(evs[0].pwin), float(evs[0].floors))
 
     def _analyse_options(self, an: Analysis) -> None:
         """Every choice's made-up state, then the shared ablations behind the row reasons.
@@ -211,7 +222,7 @@ class Engine:
                 break
             for sub, apply in ch.variants:
                 try:
-                    jobs.append((ch, sub, apply(an.base.copy())))
+                    jobs.append((ch, sub, pickup.settled(apply(an.base.copy()))))
                 except Exception as e:  # noqa: BLE001 - this variant can't be built; others still can
                     log.info("variant %s / %s failed: %s", ch.label, sub, e)
                     if isinstance(e, states.StateError) and not ch.note:
@@ -280,6 +291,7 @@ class Engine:
             self._compare_map(ex, an, out)
         elif an.mode == "card_reward":
             self._compare_cards(ex, an, out)
+        out["now"] = {"pwin": an.now[0], "floors": an.now[1]} if an.now else None
         out["ms"] = 1000 * (time.perf_counter() - t0)
         return out
 
@@ -287,6 +299,7 @@ class Engine:
         """The model's pick, the route it plans after each next node, the map to draw, and what moves the pick."""
         link, lang, f, src = self.link, an.lang, an.frame, an.src
         lab = {b.first_row: labels.action_label(link, f, b.first_row, lang) for b in an.branches}
+        types = src.tab(link.S.Table.MAP_NODES)[:, int(link.S.MapNodeCol.POINT_TYPE)]
         share = _softmax(an.pick)
         best = max(an.pick, key=lambda r: an.pick[r]) if len(an.pick) >= 2 else None
         facts = {"hp": states.seat_get(src, "HP"), "max_hp": states.seat_get(src, "MAX_HP"),
@@ -300,9 +313,11 @@ class Engine:
                     "counts": route.path_counts(link, src, b.path)}
             out["routes"].append(item)
             out["rows"].append(dict(item, pwin=None, floors=None, vs_best=None, vs_ref=None, note="",
-                                    share=share.get(b.first_row), reason=reason, reasons=rs))
+                                    share=share.get(b.first_row), reason=reason, reasons=rs,
+                                    first_type=self.link.vname("enum:MapPointType", int(types[b.first_node]))))
         out["mode"] = "map"
         out["map"] = route.map_view(link, src)
+        out["map"]["next"] = [[node, num] for node, num in labels.next_node_numbers(link, f).items()]  # as in the labels
         out["ref_label"] = ""
         acts = [a for a in (ex.reply or {}).get("actions", []) if not a.get("banned") and int(a.get("row", -1)) in lab]
         if acts:
@@ -360,7 +375,8 @@ class Engine:
                 "vs_ref": (r.pwin - ref.pwin) if (r and ref) else None,
                 "note": "; ".join(self._row_notes(an, ch, r)),
                 "share": share.get(ch.row), "rank": rank, "rank_of": W.n if W is not None else None,
-                "reason": reason, "reasons": rs,
+                "reason": reason, "reasons": rs, "ref": ch.is_ref,
+                "delta": 100 * (r.pwin - ref.pwin) if (r and ref) else None,
             })
         out["mode"] = "card_reward"
         out["ref_label"] = ref.label if ref else ""
@@ -459,30 +475,189 @@ class Engine:
                 raise RuntimeError("no options on this screen")
             src = EditableFrame.from_frame(self.link, f)
             an = Analysis(ex.seq, lang, None, f, src)
-            frames, used = self._pick_frames(an, rows)
-            evs = self.runner.evaluate(frames)
-            self._store_pick(an, rows, evs, used)
+            S = self.link.S
+            upgrade = (int(f.kind) == int(S.Kind.CARD_SELECT)
+                       and int(f.kind_sub) == int(getattr(S.CardSelectSub, "DECK_UPGRADE", -99)))
+            frames, used = self._pick_frames(an, rows, adds_cards=upgrade)
+            after, base, refs, blocked = self._after_states(an, rows)
+            flat = [(r, pw, x) for r, outs in after.items() for pw, x in outs]
+            extra = [x.frame() for _, _, x in flat] + ([base.frame()] if base is not None else [])
+            evs = self.runner.evaluate(frames + extra)
+            self._store_pick(an, rows, evs[:len(frames)], used)
+            win: dict[int, tuple[float, float]] = {}
+            for (r, pw, _), ev in zip(flat, evs[len(frames):]):  # a random result: the average of its outcomes
+                a = win.get(r, (0.0, 0.0))
+                win[r] = (a[0] + pw * float(ev.pwin), a[1] + pw * float(ev.floors))
+            n_out = {r: len(outs) for r, outs in after.items()}
+            chosen = {r: _chosen_label(self.link, outs[0][1], lang) for r, outs in after.items()
+                      if getattr(outs[0][1], "chosen_upgrades", None)}
+            base_win = float(evs[-1].pwin) if base is not None else None
         share = _softmax(an.pick)
         best = max(an.pick, key=lambda r: an.pick[r]) if len(an.pick) >= 2 else None
         facts = {"hp": states.seat_get(src, "HP"), "max_hp": states.seat_get(src, "MAX_HP"),
                  "gold": states.seat_get(src, "GOLD")}
         lab = {r: labels.action_label(self.link, f, r, lang) for r in rows}
         sep = "" if lang == "zh" else " "
-        lines = why.screen_reasons(lang, an.pick, an.pick_alt, facts, screen) if best is not None else {}
-        out_rows = []
-        for r in rows:
-            rs = lines.get(r, [])
-            out_rows.append({"row": r, "label": lab[r], "share": share.get(r), "reason": sep.join(rs), "reasons": rs})
-        out_rows.sort(key=lambda x: -(x["share"] or 0.0))
+        if upgrade:
+            out_rows = self._upgrade_rows(an, rows, facts, lab)
+        else:
+            lines = why.screen_reasons(lang, an.pick, an.pick_alt, facts, screen) if best is not None else {}
+            out_rows = []
+            for r in rows:
+                rs = lines.get(r, [])
+                out_rows.append({"row": r, "label": lab[r], "share": share.get(r), "reason": sep.join(rs), "reasons": rs})
+            out_rows.sort(key=lambda x: -(x["share"] or 0.0))
+        for x in out_rows:
+            pw = win.get(x["row"])
+            x["pwin"], x["floors"] = (pw if pw else (None, None))
+            x["ref"] = x["row"] in refs
+            x["delta"] = 100 * (pw[0] - base_win) if (pw and base_win is not None) else None
+            x["no_bar"] = x["row"] in blocked  # what its relic gives on pickup is chosen later or unknown
+            x["avg_n"] = n_out.get(x["row"], 1) if n_out.get(x["row"], 1) > 1 else 0  # averaged over this many
+            x["chosen"] = chosen.get(x["row"], "")  # the upgrades it would pick (Yummy Cookie)
         prob = {int(a["row"]): float(a.get("prob", 0.0)) for a in (ex.reply or {}).get("actions", [])
                 if not a.get("banned") and int(a.get("row", -1)) in lab}
         prow = max(prob, key=lambda r: prob[r]) if prob else (best if best is not None else rows[0])
         tot = sum(prob.values()) or 1.0
         prob = {r: p / tot for r, p in prob.items()}  # among the options shown (no potions)
-        out = {"mode": "picks", "screen": screen, "rows": out_rows, "pick_row": prow,
-               "title": labels.event_title(self.link, f, lang) if screen == "event" else "",
+        if upgrade:  # the pick is the best card, whichever copy of it the mod's odds favour
+            prow = out_rows[0]["row"]
+        ref_label = next((lab[r] for r in rows if r in refs), "") or w(lang, "ref_none")
+        out = {"mode": "picks", "screen": screen, "rows": out_rows, "pick_row": prow, "upgrade": upgrade,
+               "ref_label": ref_label,
+               "now": {"pwin": an.now[0], "floors": an.now[1]} if an.now else None,
+               "title": (labels.event_title(self.link, f, lang) if screen == "event"
+                         else w(lang, "ov_upgrade") if upgrade else ""),
                "summary": w(lang, "sum_pick_only", lab.get(prow, "?"), 100 * prob.get(prow, 0.0)) if prob else "",
                "ms": 1000 * (time.perf_counter() - t0)}
+        self._picks = {k: v for k, v in self._picks.items() if k[0] >= ex.seq - 3}
+        self._picks[key] = out
+        return out
+
+    def _wins(self, sts: list[EditableFrame]) -> list[float]:
+        return [float(ev.pwin) for ev in self.runner.evaluate([x.frame() for x in sts])]
+
+    def _after_states(self, an: Analysis, rows: list[int]
+                      ) -> tuple[dict[int, list[tuple[float, EditableFrame]]], EditableFrame | None, set[int], set[int]]:
+        """The states after each option with their chances, where it can be built (upgrade or remove a card,
+        take an Ancient's relic, leave): one state, or every result of what its relic gives at random (Small
+        Capsule's relic). Also the state with no change (the reference of the win-chance bars), the options
+        that change nothing (Skip, Proceed), and the options whose relic does on pickup what no state can show
+        (a choice of cards). ({}, None, set(), ...) when no option has one."""
+        from . import pickup
+
+        try:
+            base = states.after_room_map(an.src)
+            chs = options.choices(self.link, an.frame, an.src, base, an.lang)
+        except Exception as e:  # noqa: BLE001 - no win chances on this screen; the reasons still stand
+            log.info("no after-states: %s", e)
+            return {}, None, set(), set()
+        out: dict[int, list[tuple[float, EditableFrame]]] = {}
+        refs: set[int] = set()
+        blocked: set[int] = set()
+        for ch in chs:
+            if ch.row in rows and len(ch.variants) == 1:
+                try:
+                    out[ch.row] = pickup.outcomes(ch.variants[0][1](base.copy()), seed=ch.row, win=self._wins)
+                    if ch.is_ref:
+                        refs.add(ch.row)
+                except pickup.Unbuildable:
+                    blocked.add(ch.row)
+                except Exception as e:  # noqa: BLE001
+                    log.info("after-state of %s failed: %s", ch.label, e)
+        if not out:
+            return {}, None, set(), blocked
+        return out, base, refs, blocked
+
+    def _upgrade_rows(self, an: Analysis, rows: list[int], facts: dict, lab: dict[int, str]) -> list[dict]:
+        """An upgrade screen: one row per card (copies are one choice), best first; the top few say what the
+        upgrade changes and why the model wants it, the pick also how far ahead it is."""
+        link, lang, f = self.link, an.lang, an.frame
+        S = link.S
+        A, K = S.ActionCol, S.CardCol
+        cards = f.table(S.Table.CARDS)
+        groups: dict[tuple, list[int]] = {}
+        for r in rows:
+            a = f.actions[r]
+            if int(a[A.VERB]) == int(S.Verb.SELECT_CARD) and int(a[A.SRC_TABLE]) == int(S.Table.CARDS):
+                c = cards[int(a[A.SRC_ROW])]
+                k: tuple = (int(c[K.CARD_ID]), int(c[K.UPGRADE_LEVEL]))
+            else:
+                k = ("row", r)
+            groups.setdefault(k, []).append(r)
+        rep = {k: max(rs, key=lambda r: an.pick.get(r, -1e9)) for k, rs in groups.items()}
+
+        def per_group(lg: dict[int, float]) -> dict[int, float]:
+            out = {}
+            for k, rs in groups.items():
+                v = [lg[r] for r in rs if r in lg]
+                if v:
+                    m = max(v)
+                    out[rep[k]] = m + math.log(sum(math.exp(x - m) for x in v))
+            return out
+
+        base = per_group(an.pick)
+        alt = [(ab, per_group(lg)) for ab, lg in an.pick_alt]
+        order = sorted(groups, key=lambda k: -base[rep[k]])
+        top = [k for k in order if k[0] != "row"][:TOP_UPGRADES]
+        supplies = {}
+        for k in top:
+            ft = concepts.feat(link, k[0], k[1])
+            supplies[rep[k]] = set(ft.amounts) if ft else set()
+        lines = (why.upgrade_reasons(lang, base, alt, facts, [rep[k] for k in top], supplies)
+                 if len(base) >= 2 else {})
+        share = _softmax(base)
+        sep = "" if lang == "zh" else " "
+        out = []
+        for k in order:
+            r = rep[k]
+            if k[0] == "row":
+                out.append({"row": r, "label": lab[r], "share": share.get(r), "reason": "", "reasons": []})
+                continue
+            rs = []
+            if k in top:
+                rs = [upgrades.change_line(link, k[0], k[1], lang)] + lines.get(r, [])
+            if k == order[0] and len(order) >= 2:
+                rest = [base[rep[x]] for x in order[1:]]
+                m = max(rest)
+                lo = base[r] - (m + math.log(sum(math.exp(x - m) for x in rest)))
+                second = order[1]
+                if lo >= FAR_AHEAD:
+                    rs.append(w(lang, "rs_far_ahead"))
+                elif second[0] != "row" and base[r] - base[rep[second]] < CLOSE_CALL:
+                    rs.append(w(lang, "rs_close_call", names.card(link, second[0], second[1], lang)))
+            out.append({"row": r, "label": w(lang, "upg_label", names.card(link, k[0], k[1], lang)),
+                        "share": share.get(r), "reason": sep.join(rs), "reasons": rs})
+        return out
+
+    # ------------------------------------------------------------------ Run status
+    def status(self, ex: Any, lang: str = "en") -> dict:
+        """Strengths, weaknesses and whether the deck is ready for the elites ahead, each in win-chance points:
+        one change at a time (``whatif.status``), one GPU batch."""
+        t0 = time.perf_counter()
+        key = (ex.seq, lang, "status")
+        if key in self._picks:
+            return self._picks[key]
+        with self._lock:
+            f = self._load(ex)
+            if bool(f.gvals[int(self.link.S.G.IN_COMBAT)]):
+                raise RuntimeError("in combat")
+            src = EditableFrame.from_frame(self.link, f)
+            done = status.probes_for(src, lang)
+            frames, used = [src.frame()], []
+            for ab in done:
+                try:
+                    x = src.copy()
+                    ab.edit(x)
+                    frames.append(x.frame())
+                    used.append(ab)
+                except Exception as e:  # noqa: BLE001 - a change that can't be made here
+                    log.info("skipped status probe %s: %s", ab.label, e)
+            evs = self.runner.evaluate(frames)
+        facts = {"hp": states.seat_get(src, "HP"), "max_hp": states.seat_get(src, "MAX_HP"),
+                 "gold": states.seat_get(src, "GOLD")}
+        out = status.summarise(lang, float(evs[0].pwin), [(ab, float(ev.pwin)) for ab, ev in zip(used, evs[1:])], facts)
+        out["ms"] = 1000 * (time.perf_counter() - t0)
         self._picks = {k: v for k, v in self._picks.items() if k[0] >= ex.seq - 3}
         self._picks[key] = out
         return out
@@ -518,6 +693,11 @@ class Engine:
         return {"pwin": b[0], "size": prof["size"], "avg_cost": prof["avg_cost"], "character": concepts.character(base),
                 "concepts": rows, "relies": relies, "wants": wants, "note": w(lang, "deck_note"),
                 "ms": 1000 * (time.perf_counter() - t0)}
+
+TOP_UPGRADES = 3  # upgrade screens: cards explained (and shown)
+FAR_AHEAD = 2.2  # the pick's log-odds against every other card (about 90%): "clearly the best upgrade"
+CLOSE_CALL = 0.4  # its lead over the second card below this (about 60:40): "a close call with ..."
+
 
 def _bare(name: str) -> str:
     """A concept name without its explanation in brackets: "AoE cards (hit all enemies)" -> "AoE cards"."""

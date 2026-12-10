@@ -114,6 +114,8 @@ def test_an_offer_rebuilt_from_the_catalog_scores_like_the_real_one(link, engine
         real = engine.runner.evaluate([src.frame()])[0].logits
         acts = src.tab(A)
         for r, (cid, lvl) in plan.offered.items():  # each offer rebuilt in its own slot
+            if lvl:  # the ranking puts in unupgraded cards only (an offer that came upgraded, late in a run)
+                continue
             crow = int(acts[r, int(link.S.ActionCol.SRC_ROW)])
             x = src.copy()
             wants.swap_offer(x, crow, cid, lvl)
@@ -191,3 +193,48 @@ def test_card_reward_compare(link, engine, card_screens):
                     assert abs(r["share"] - mod[r["row"]] / tot) < 0.05
 
 
+
+
+# ---------------------------------------------------------------------- upgrade screens
+def test_upgrade_lines():
+    """Each of the top cards gets its own reasons; a change that takes a competitor off the screen is read on the
+    cards both screens have, so losing a competitor is no reason."""
+    from types import SimpleNamespace
+
+    from whatif.i18n import w
+    from whatif.reasons import why
+
+    facts = {"hp": 40, "max_hp": 80, "gold": 99}
+    probe = lambda kind, label="", key=None: SimpleNamespace(label=label, kind=kind, key=key, n=0)  # noqa: E731
+    base = {10: 2.0, 11: 1.0, 12: 0.0}  # upgrade A (the pick), B, C
+    supplies = {10: {"block"}, 11: {"draw"}}
+    alt = [
+        (probe("card", "Hologram ×3"), {10: 0.5, 11: 1.0, 12: 0.0}),  # without the Holograms, A matters less
+        (probe("card", "Boost Away"), {10: 2.0, 12: 0.0}),  # Boost Away is B itself: B gone, A unchanged against C
+        (probe("concept", "block", "block"), {10: 0.8, 11: 1.0, 12: 0.0}),  # more block cards: A matters less
+        (probe("concept", "draw", "draw"), {10: 2.0, 11: 2.5, 12: 0.0}),  # B gets better with more draw
+    ]
+    for lang in ("en", "zh"):
+        lines = why.upgrade_reasons(lang, base, alt, facts, [10, 11], supplies)
+        a, b = lines[10], lines[11]
+        assert w(lang, "rs_works_with", why._item("Hologram ×3", "card", lang)) in a
+        assert w(lang, "rs_short_upg", why._cname("block", lang)) in a
+        assert not any("Boost Away" in x for x in a)  # losing a competitor is not support
+        assert b == [w(lang, "rs_grows", why._cname("draw", lang))]
+        assert 12 not in lines
+    # nothing measured: no stock line (the change line says what the upgrade does)
+    assert why.upgrade_reasons("en", base, [], facts, [10], supplies) == {10: []}
+
+
+def test_what_an_upgrade_changes(link):
+    from whatif import upgrades
+
+    cid = lambda name: link.vocab.id("card", name)  # noqa: E731
+    holo = upgrades.change_line(link, cid("HOLOGRAM"), 0, "en")
+    assert "Block 3 → 5" in holo and "Exhaust" in holo and holo.startswith("Upgrade:")
+    assert "1 → 0" in upgrades.change_line(link, cid("ZAP"), 0, "en")
+    zh = upgrades.change_line(link, cid("HOLOGRAM"), 0, "zh")
+    assert "格挡 3 → 5" in zh and "消耗" in zh and zh.startswith("升级后")
+    assert "Weak 1 → 2" in upgrades.change_line(link, cid("GO_FOR_THE_EYES"), 0, "en")
+    for lang in ("en", "zh"):
+        assert "{" not in upgrades.change_line(link, cid("GO_FOR_THE_EYES"), 0, lang)

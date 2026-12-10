@@ -77,7 +77,7 @@ def gap_sentence(opt: str, vs: str, gap0: float, gap1: float, kind: str, key: st
         flip = ""
         if l1 < 0:
             flip = f"（{lose}会反超）" if zh else f" ({lose} would be ahead)"
-        lead = (f"{win}对{lose}的领先会从 {was} 变为 {now} 个百分点{flip}" if zh else
+        lead = (f"{win}对{lose}的领先会从 {was}% 变为 {now}%{flip}" if zh else
                 f"{win}'s lead over {lose} would go from {was} to {now} points{flip}")
         if kind == "add":
             if d < 0:
@@ -136,5 +136,5 @@ def deck_line(kind: str, key: str, example: str, n: int, members: str, delta: fl
     """One state: what the change does to the win chance."""
     change = change_phrase(kind, key, example, n, members, lang)
     if lang == "zh":
-        return f"{change}：胜率 {100 * delta:+.1f} 个百分点"
+        return f"{change}：胜率 {100 * delta:+.1f}%"
     return f"{change}: {100 * delta:+.1f} win-chance points"

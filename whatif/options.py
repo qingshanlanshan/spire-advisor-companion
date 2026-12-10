@@ -97,6 +97,67 @@ def _pay(price: int) -> Apply:
     return f
 
 
+def _drop_like(e: EditableFrame, src: EditableFrame, table: int, row: int) -> None:
+    """Take out the player's own copy of the item at ``src`` (table, row): a deck card, a relic they hold."""
+    S = e.S
+    T = S.Table
+    if table == int(T.CARDS):
+        K = S.CardCol
+        cid = int(src.tab(T.CARDS)[row][int(K.CARD_ID)])
+        mine = [r for r in states.deck_rows(e) if int(e.tab(T.CARDS)[r][int(K.CARD_ID)]) == cid]
+        if not mine:
+            raise states.StateError("card to replace not in the deck")
+        states.remove_card(e, mine[0])
+    elif table == int(T.RELICS):
+        R = S.RelicCol
+        rid = int(src.tab(T.RELICS)[row][int(R.RELIC_ID)])
+        rel = e.tab(T.RELICS)
+        mine = [r for r in range(rel.shape[0]) if int(rel[r][int(R.RELIC_ID)]) == rid and int(rel[r][int(R.ZONE)]) == states.OWNED]
+        if not mine:
+            raise states.StateError("relic to replace not held")
+        states.remove_owned(e, T.RELICS, mine[0])
+
+
+def _relic(e: EditableFrame, src: EditableFrame, r: int, lang: str, shown: bool = False,
+           swap: bool = False) -> EditableFrame:
+    """Take relic row ``r`` of ``src``, with what it does on pickup (the Cursed Pearl's 333 gold, a Mango's max
+    HP); ``pickup.Unbuildable`` if that is random or chosen later (a random relic)."""
+    from . import pickup
+
+    states.add_relic_from(e, src, r)
+    p = pickup.of(src.link, int(src.tab(src.S.Table.RELICS)[r][int(src.S.RelicCol.RELIC_ID)]), shown, swap)
+    if p is not None:
+        pickup.apply(e, p, w(lang, "bar_none_pickup"))
+    return e
+
+
+def _take_items(src: EditableFrame, main: tuple[int, int], extra: list[tuple[int, int]], swap: bool, lang: str) -> Apply:
+    """An event option that gives an item (an Ancient's relics): the item, what comes with it (a curse, a card),
+    or the swap it makes (your Cracked Core for an Infused Core), and what a relic does on pickup (the Cursed
+    Pearl's 333 gold). A relic whose pickup can't be built (a random relic) raises ``pickup.Unbuildable``."""
+    T = src.S.Table
+
+    def give(e: EditableFrame, t: int, r: int, shown: bool = False) -> None:
+        if t == int(T.CARDS):
+            states.add_card_from(e, src, r)
+        elif t == int(T.RELICS):
+            _relic(e, src, r, lang, shown, swap and (t, r) == tuple(main))
+        elif not states.add_potion_from(e, src, r):
+            raise states.StateError(w(lang, "no_slot"))
+
+    def apply(e: EditableFrame) -> EditableFrame:
+        give(e, *main, shown=bool(extra))
+        if swap:
+            _drop_like(e, src, *extra[0])
+            give(e, *extra[1])
+        else:
+            for t, r in extra:
+                give(e, t, r)
+        return e
+
+    return apply
+
+
 def choices(link: Any, f: Any, src: EditableFrame, base: EditableFrame, lang: str) -> list[Choice]:
     S = link.S
     A, V, T = S.ActionCol, S.Verb, S.Table
@@ -150,8 +211,7 @@ def choices(link: Any, f: Any, src: EditableFrame, base: EditableFrame, lang: st
             elif ref_t == int(T.CARDS) and ref_r >= 0:
                 ch.variants = [("", lambda e, rr=ref_r, pay=pay: pay((states.add_card_from(e, src, rr), e)[1]))]
             elif ref_t == int(T.RELICS) and ref_r >= 0:
-                ch.variants = [("", lambda e, rr=ref_r, pay=pay: pay((states.add_relic_from(e, src, rr), e)[1]))]
-                ch.note = w(lang, "pickup_note")
+                ch.variants = [("", lambda e, rr=ref_r, pay=pay: pay(_relic(e, src, rr, lang)))]
             elif ref_t == int(T.POTIONS) and ref_r >= 0:
                 def buy_potion(e: EditableFrame, rr: int = ref_r, pay: Apply = pay) -> EditableFrame:
                     if not states.add_potion_from(e, src, rr):
@@ -172,8 +232,7 @@ def choices(link: Any, f: Any, src: EditableFrame, base: EditableFrame, lang: st
             if key == "Gold":
                 ch.variants = [("", lambda e, n=amount: (states.seat_set(e, "GOLD", states.seat_get(e, "GOLD") + max(n, 0)), e)[1])]
             elif key == "Relic" and ref_t == int(T.RELICS) and ref_r >= 0:
-                ch.variants = [("", lambda e, rr=ref_r: (states.add_relic_from(e, src, rr), e)[1])]
-                ch.note = w(lang, "pickup_note")
+                ch.variants = [("", lambda e, rr=ref_r: _relic(e, src, rr, lang))]
             elif key == "Potion" and ref_t == int(T.POTIONS) and ref_r >= 0:
                 def take_potion(e: EditableFrame, rr: int = ref_r) -> EditableFrame:
                     if not states.add_potion_from(e, src, rr):
@@ -184,7 +243,11 @@ def choices(link: Any, f: Any, src: EditableFrame, base: EditableFrame, lang: st
             elif key == "Card":
                 ch.note = w(lang, "opens_card_reward")
             continue
+        if okind == int(OK.EVENT_OPTION):
+            main, extra, swap = labels.option_refs(link, f, sr)
+            if main is not None:
+                ch.variants = [("", _take_items(src, main, extra, swap, lang))]
+            continue
         if okind == int(OK.TREASURE_RELIC) and ref_t == int(T.RELICS) and ref_r >= 0:
-            ch.variants = [("", lambda e, rr=ref_r: (states.add_relic_from(e, src, rr), e)[1])]
-            ch.note = w(lang, "pickup_note")
+            ch.variants = [("", lambda e, rr=ref_r: _relic(e, src, rr, lang))]
     return out

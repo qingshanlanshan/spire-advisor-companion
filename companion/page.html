@@ -39,6 +39,12 @@
   .ov .bar { height:4px; background:#2b303b; margin:3px 0; } .ov .bar i { display:block; height:100%; background:var(--text); }
   .ov .row.pick .bar i { background:var(--gold); }
   .ov .tag { color:var(--dim); font-size:12px; } .ov .why { font-size:12.5px; }
+  .ov .good { color:#7cc47f; } .ov .bad { color:#e0705f; }
+  .ov .pbar { display:flex; align-items:center; gap:8px; font-size:12.5px; margin:2px 0; }
+  .ov .pbar .pl { flex:1; } .ov .pbar .track { position:relative; width:130px; height:9px; background:#2b303b; flex:none; }
+  .ov .pbar .track:not(.one)::after { content:""; position:absolute; left:50%; top:0; bottom:0; width:1px; background:var(--dim); }
+  .ov .pbar .track i { position:absolute; top:0; bottom:0; } .ov .pbar i.good { background:#7cc47f; } .ov .pbar i.bad { background:#e0705f; }
+  .ov .pbar .pn { min-width:84px; } .ov .pbar.ind { padding-left:14px; } .ov .pbar.strong .pl { font-weight:600; } .ov .pbar.strong { margin-top:6px; }
   .empty { color:var(--dim); }
 </style>
 </head>
@@ -67,10 +73,10 @@ const STR = {
     withGame:"stops when the game closes",
     sRoute:"Route plan on the map", sCard:"Reasons on card rewards",
     sWants:"Each card's rank for your deck", sEvent:"Reasons on events", sChoice:"Reasons when choosing cards (remove, upgrade, …)",
-    sDeck:"Deck check when you open the deck", sSize:"Text size", sOpacity:"Opacity",
+    sDeck:"Deck check when you open the deck", sWin:"Win-chance change after each choice (bars)", sStrengths:"Strengths and weaknesses of your run", sReady:"Ready for this act's elites?", sNextFight:"HP lost in fights like the next rooms", sFightHp:"HP loss in fights: expected and actual", sSize:"Text size", sOpacity:"Opacity",
     sLogs:"Game logs to keep", sReset:"Put the box back in its place", reset:"Reset",
     setNote:"The same settings are in the game: click ⚙ on the box. Panels that are off are never computed. Game logs are kept in {0}.",
-    prevNote:"The same panel the overlay draws over the game.",
+    prevNote:"The same panel the overlay draws over the game.", hpUnit:"{0} HP", ptsUnit:"{0} points",
     nothing:"Nothing to show right now. Panels appear on the map, card rewards, events, card choices, and when you open the deck.",
     st_starting:"starting…", st_takeover:"taking over from the game's own advisor server…", st_error:"error: {0}", st_ready:"ready",
     offline:"companion not running", game:"game connected", nogame:"game not running",
@@ -84,11 +90,11 @@ const STR = {
     withGame:"游戏关闭时停止",
     sRoute:"地图上的路线规划", sCard:"卡牌奖励的理由",
     sWants:"每张牌对你牌组的排名", sEvent:"事件选项的理由", sChoice:"选择卡牌时的理由（删除、升级……）",
-    sDeck:"打开牌组时显示牌组检查", sSize:"文字大小", sOpacity:"不透明度",
+    sDeck:"打开牌组时显示牌组检查", sWin:"每个选择之后胜率的变化（条形）", sStrengths:"你这局的优势和弱点", sReady:"是否准备好面对本幕的精英", sNextFight:"下一个房间这类战斗平均损失的生命", sFightHp:"战斗中的生命损失：预计和实际", sSize:"文字大小", sOpacity:"不透明度",
     sLogs:"保留的游戏日志数", sReset:"把浮层放回原位", reset:"重置",
     setNote:"游戏里也有同样的设置：点浮层上的 ⚙。关闭的面板不会计算。游戏日志保存在 {0}。",
     prevNote:"与游戏上方浮层显示的内容相同。",
-    nothing:"现在没有要显示的内容。面板会在地图、卡牌奖励、事件、选择卡牌和打开牌组时出现。",
+    hpUnit:"{0} 生命", ptsUnit:"{0}%", nothing:"现在没有要显示的内容。面板会在地图、卡牌奖励、事件、选择卡牌和打开牌组时出现。",
     st_starting:"正在启动…", st_takeover:"正在接管游戏自带的顾问服务器…", st_error:"错误：{0}", st_ready:"就绪",
     offline:"伴侣程序未运行", game:"游戏已连接", nogame:"游戏未运行",
     bridgeOn:"桥接模组：已连接", bridgeOff:"桥接模组：未收到（牌组检查需要它；安装后请重启一次游戏）",
@@ -109,15 +115,20 @@ async function api(path, body) {
   return j;
 }
 
-const TOGGLES = [["show_route","sRoute",0], ["show_card_reward","sCard",0], ["show_wants","sWants",1],
-                 ["show_event","sEvent",0], ["show_card_choice","sChoice",0], ["show_deck","sDeck",0]];
+const TOGGLES = [["show_route","sRoute",0], ["show_strengths","sStrengths",1], ["show_ready","sReady",1],
+                 ["show_next_fight","sNextFight",1],
+                 ["show_card_reward","sCard",0], ["show_wants","sWants",1],
+                 ["show_event","sEvent",0], ["show_card_choice","sChoice",0], ["show_deck","sDeck",0],
+                 ["show_fight_hp","sFightHp",0], ["show_win","sWin",0]];
 const LOGS_KEEP = [1, 2, 3, 5, 10, 20, 30, 50];
 let logsDir = "";
 function renderSettings() {
   const s = settings;
   let h = `<div class="set"><span>${t("language")}</span><select id="lang"><option value="en">English</option><option value="zh">中文</option></select></div>`;
+  let parent = "";
   for (const [k, label, level] of TOGGLES) {
-    const off = level === 1 && !s.show_card_reward;
+    if (!level) parent = k;
+    const off = level === 1 && !s[parent];
     h += `<div class="set ${level ? "sub" : ""} ${off ? "off" : ""}"><span>${t(label)}</span><input type="checkbox" data-k="${k}" ${s[k] ? "checked" : ""}></div>`;
   }
   h += `<div class="set"><span>${t("sSize")}</span><input type="range" id="scale" min="0.6" max="2" step="0.1" value="${s.overlay_scale}"></div>`;
@@ -168,7 +179,24 @@ function mapSvg(b) {
     s += `<circle cx="${x}" cy="${y}" r="${rr}" fill="${faded ? "#3a3d45" : (NODE[n.type] || "#9aa0a6")}" stroke="${onPath.has(n.id) ? "#e2b453" : (n.id === cur ? "#fff" : "#15171d")}" stroke-width="${onPath.has(n.id) || n.id === cur ? 2 : 1}"/>`;
     if (LETTER[n.type]) s += `<text x="${x}" y="${y + 3.5}" font-size="9" font-weight="700" text-anchor="middle" fill="#15171d">${LETTER[n.type]}</text>`;
   }
+  for (const [id, num] of b.map.next || []) {  // the rooms you can go to next, numbered as in the rows below
+    if (!nodes[id]) continue;
+    const [x, y] = xy(nodes[id]), tx = x + 9, ty = y + 9;
+    s += `<circle cx="${tx}" cy="${ty}" r="6.5" fill="#ece8de" stroke="#15171d"/><text x="${tx}" y="${ty + 3.5}" font-size="9.5" font-weight="700" text-anchor="middle" fill="#15171d">${num}</text>`;
+  }
   return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px">${s}</svg>`;
+}
+function signed(d, digits) {
+  const v = Number(d.toFixed(digits));
+  return v === 0 ? "0" : (v > 0 ? "+" : "−") + Math.abs(v).toFixed(digits);
+}
+function barHtml(d, scale, unit, oneSided, label, cls0 = "") {
+  const frac = Math.min(1, Math.abs(d) / Math.max(scale || 2, 1e-9)), pct = (oneSided ? 100 : 50) * frac;
+  const cls = !Number(d.toFixed(1)) ? "" : (oneSided || d < 0 ? "bad" : "good");
+  const fill = oneSided ? `<i class="bad" style="left:0;width:${pct}%"></i>`
+    : (d > 0 ? `<i class="good" style="left:50%;width:${pct}%"></i>` : `<i class="bad" style="right:50%;width:${pct}%"></i>`);
+  const num = unit === "hp" ? t("hpUnit", Math.abs(d).toFixed(0)) : t("ptsUnit", signed(d, 1));
+  return `<div class="pbar${cls0}">${label ? `<span class="pl">${esc(label)}</span>` : ""}<span class="track ${oneSided ? "one" : ""}">${fill}</span><span class="pn ${cls}">${esc(num)}</span></div>`;
 }
 function renderPanel(bl) {
   if (!bl || !bl.length) return `<div class="empty">${t("nothing")}</div>`;
@@ -177,10 +205,13 @@ function renderPanel(bl) {
     if (b.t === "title") h += `<div class="t"><b>${esc(b.text)}</b><span>${esc(b.sub)}</span></div>`;
     else if (b.t === "head") h += `<div class="head">${esc(b.text)}</div>`;
     else if (b.t === "text") h += `<p class="txt ${b.style === "normal" ? "" : b.style}">${esc(b.text)}</p>`;
+    else if (b.t === "bars") for (const it of b.items || []) h += barHtml(it.d, b.scale, b.unit, b.one_sided, it.text, (b.indent ? " ind" : "") + (b.strong ? " strong" : ""));
     else if (b.t === "map") h += mapSvg(b);
     else if (b.t === "row") {
       h += `<div class="row ${b.pick ? "pick" : ""}"><div class="top"><span>${b.pick ? "▶ " : ""}${esc(b.label)}</span></div>`;
       if (b.tag) h += `<div class="tag">${esc(b.tag)}</div>`;
+      if (b.fight) h += `<div class="tag">${esc(b.fight)}</div>`;
+      if (b.bar) h += barHtml(b.bar.d, b.bar.scale, "points", false, "");
       for (const line of (b.reasons || (b.reason ? [b.reason] : []))) h += `<div class="why">· ${esc(line)}</div>`;
       h += `</div>`;
     }

@@ -495,7 +495,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.with_game:
         say("Started by the game; stops when the game closes.")
     app.auto = Auto(app)
-    recorder.listeners.append(app.auto.poke)
+    recorder.listeners.append(app.auto.on_exchange)  # follows the fights, then wakes the worker
     bridge = Bridge(args.bridge or int(settings.get("bridge_port")), on_change=app.auto.poke)
     try:
         bridge.start()

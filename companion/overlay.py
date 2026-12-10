@@ -24,6 +24,15 @@ GAME_EXE = "slaythespire2.exe"
 
 # ---------------------------------------------------------------------- what to draw (no Tk here)
 MAX_ROWS = {"event": 6, "choice": 4, "card": 5, "route": 4}
+MAX_UPGRADES = 3  # an upgrade screen: the top few cards, each with what the upgrade changes and why
+
+
+def _signed(d: float, digits: int = 1) -> str:
+    """"+2.1", "−1.3" (a real minus sign), "0"."""
+    v = round(float(d), digits)
+    if v == 0:
+        return "0"
+    return ("+" if v > 0 else "−") + f"{abs(v):.{digits}f}"
 
 
 def _reasons(lang: str, r: dict[str, Any], pick: bool) -> list[str]:
@@ -36,7 +45,70 @@ def _reasons(lang: str, r: dict[str, Any], pick: bool) -> list[str]:
     return out
 
 
+MIN_SCALE = 2.0  # points: the bars' half-width at least this, so noise stays short
+
+
+def _scale(values: list[float]) -> float:
+    return max([MIN_SCALE] + [abs(v) for v in values])
+
+
+def _no_bar(lang: str, r: dict[str, Any], on: bool) -> str:
+    """Why an option has no bar where the others have one (its relic gives a choice on pickup), or that its bar
+    is an average (its relic gives a random relic)."""
+    from whatif.i18n import w
+
+    if not on:
+        return ""
+    if r.get("no_bar"):
+        return w(lang, "bar_none_pickup")
+    if r.get("chosen") and r.get("delta") is not None:
+        return w(lang, "bar_best_upg", r["chosen"])
+    return w(lang, "bar_avg", r["avg_n"]) if r.get("avg_n") and r.get("delta") is not None else ""
+
+
+def _bar(r: dict[str, Any], scale: float, on: bool) -> dict[str, Any] | None:
+    """The change in the model's win chance after this choice, against the reference (Skip, no change)."""
+    if not on or r.get("delta") is None or r.get("ref"):
+        return None
+    return {"d": float(r["delta"]), "scale": scale}
+
+
+def _last_fight(lang: str, x: dict[str, Any]) -> str:
+    from whatif.i18n import w
+
+    room = w(lang, "fr_" + x["room"])
+    lost = x["lost"]
+    text = w(lang, "ov_last_fight" if lost >= 0 else "ov_last_fight_heal", room, x["floor"], abs(lost))
+    e = x.get("expected_start")
+    if e is not None:
+        text += (w(lang, "ov_last_fight_exp", e) if e >= 0.5 else w(lang, "ov_last_fight_exp_gain", -e) if e <= -0.5
+                 else w(lang, "ov_last_fight_exp_none"))
+    return text + ("。" if lang == "zh" else ".")
+
+
+def _next_fight(lang: str, room: str | None, nf: dict[str, Any] | None) -> str:
+    """"Elites this act so far: 15 HP lost on average (3 fights); the model expected 18." for a fight room."""
+    from whatif.i18n import w
+
+    a = (nf or {}).get(room or "")
+    if not a:
+        return ""
+    text = w(lang, "nf_" + a["source"], w(lang, "nf_" + room), a["lost"], a["n"])
+    if a.get("expected") is not None:
+        text += w(lang, "nf_exp", max(0.0, a["expected"]))
+    return text + ("。" if lang == "zh" else ".")
+
+
 def blocks(panel: dict[str, Any] | None, settings: Any) -> list[dict[str, Any]]:
+    out = _blocks(panel, settings)
+    if not panel or panel.get("status") != "ready":
+        return out
+    if settings.get("show_fight_hp") and panel.get("last_fight") and panel["kind"] in ("route", "card"):
+        out.insert(1, {"t": "text", "style": "small", "text": _last_fight(panel["lang"], panel["last_fight"])})
+    return out
+
+
+def _blocks(panel: dict[str, Any] | None, settings: Any) -> list[dict[str, Any]]:
     from whatif.i18n import w
 
     if not panel:
@@ -62,21 +134,53 @@ def blocks(panel: dict[str, Any] | None, settings: Any) -> list[dict[str, Any]]:
             out.append({"t": "map", "map": d["map"], "pick": pnodes,
                         "alts": [r["nodes"] for r in routes if r["row"] != pick]})
         rows = sorted(d.get("rows", []), key=lambda r: -(r.get("share") or 0.0))
+        nf = d.get("next_fights") if settings.get("show_next_fight") else None
         for r in rows[:MAX_ROWS["route"]]:
             c = r.get("counts") or {}
             out.append({"t": "row", "label": r["label"], "pick": r["row"] == pick,
                         "tag": w(lang, "ov_counts", c.get("elites", 0), c.get("rests", 0), c.get("shops", 0),
                                  c.get("unknown", 0)) if c else "",
+                        "fight": _next_fight(lang, r.get("first_type"), nf),
                         "reasons": _reasons(lang, r, r["row"] == pick)})
+        st = d.get("status") or {}
+        if settings.get("show_strengths") and (st.get("strengths") or st.get("weaknesses")):
+            sc = _scale([x["points"] for x in st.get("strengths", []) + st.get("weaknesses", [])])
+            for key, head in (("strengths", "ov_strengths"), ("weaknesses", "ov_weaknesses")):
+                if st.get(key):
+                    out.append({"t": "head", "text": w(lang, head)})
+                    out.append({"t": "bars", "unit": "points", "scale": sc,
+                                "items": [{"text": x["text"], "d": x["points"]} for x in st[key]]})
+        rd = st.get("ready")
+        if settings.get("show_ready") and rd:
+            out.append({"t": "text", "text": rd["text"],
+                        "style": {True: "good", False: "bad"}.get(rd.get("ok"), "muted")})
+        return out
+    if kind == "fight":
+        x = d.get("fight") or {}
+        out[0]["text"] = w(lang, "ov_fight_" + x.get("room", "Monster"))
+        # The model's prediction of what the whole fight costs: when it began, and now (from how it's going).
+        # Then what it has cost so far, on the same scale.
+        pred = [{"text": w(lang, k), "d": max(0.0, x[f])} for k, f in (("ov_fight_exp_start", "expected_start"),
+                                                                         ("ov_fight_exp_now", "expected_now"))
+                if x.get(f) is not None]
+        lost = [{"text": w(lang, "ov_fight_lost"), "d": max(0, x.get("lost", 0))}]
+        sc = max([1.0] + [i["d"] for i in pred + lost])
+        if pred:
+            out.append({"t": "head", "text": w(lang, "ov_fight_pred")})
+            out.append({"t": "bars", "unit": "hp", "one_sided": True, "items": pred, "scale": sc, "indent": 1})
+        out.append({"t": "bars", "unit": "hp", "one_sided": True, "items": lost, "scale": sc, "strong": True})
         return out
     if kind == "card":
         wants_on = bool(settings.get("show_wants"))
+        win_on = bool(settings.get("show_win"))
         rows = d.get("rows", [])
         best = max(rows, key=lambda r: r.get("share") or 0.0)["row"] if rows else None
-        for r in sorted(rows, key=lambda r: -(r.get("share") or 0.0))[:MAX_ROWS["card"]]:
+        shown = sorted(rows, key=lambda r: -(r.get("share") or 0.0))[:MAX_ROWS["card"]]
+        sc = _scale([r["delta"] for r in shown if r.get("delta") is not None])
+        for r in shown:
             tag = w(lang, "ov_rank", r["rank"], r["rank_of"]) if wants_on and r.get("rank") else ""
             out.append({"t": "row", "label": r["label"], "pick": r["row"] == best,
-                        "tag": tag, "reasons": _reasons(lang, r, r["row"] == best)})
+                        "tag": tag, "bar": _bar(r, sc, win_on), "reasons": _reasons(lang, r, r["row"] == best)})
         W = d.get("wants")
         if wants_on and W:
             if W.get("n_beat") is not None:
@@ -86,11 +190,13 @@ def blocks(panel: dict[str, Any] | None, settings: Any) -> list[dict[str, Any]]:
         return out
     if kind in ("event", "choice"):
         rows = d.get("rows", [])
-        n = MAX_ROWS[kind]
+        n = MAX_UPGRADES if d.get("upgrade") else MAX_ROWS[kind]
+        win_on = bool(settings.get("show_win"))
+        sc = _scale([r["delta"] for r in rows[:n] if r.get("delta") is not None])
         for r in rows[:n]:
             pk = r["row"] == d.get("pick_row")
-            out.append({"t": "row", "label": r["label"], "pick": pk,
-                        "tag": "", "reasons": _reasons(lang, r, pk)})
+            out.append({"t": "row", "label": r["label"], "pick": pk, "tag": _no_bar(lang, r, win_on),
+                        "bar": _bar(r, sc, win_on), "reasons": _reasons(lang, r, pk)})
         if len(rows) > n:
             out.append({"t": "text", "text": w(lang, "ov_more", len(rows) - n), "style": "muted"})
         return out
@@ -231,6 +337,7 @@ else:  # pragma: no cover - the overlay is Windows-only
 
 # ---------------------------------------------------------------------- the window (Tk, own thread)
 BG, EDGE, FG, MUTED, ACCENT, BAR_BG = "#15171d", "#3a3f4b", "#ece8de", "#a7a294", "#e2b453", "#2b303b"
+GOOD, BAD = "#7cc47f", "#e0705f"
 NODE = {"Monster": "#9aa0a6", "Elite": "#e06c5a", "RestSite": "#6cc070", "Shop": "#e2c453", "Unknown": "#a98bd8",
         "Treasure": "#e8a33d", "Boss": "#d0453a", "Ancient": "#5ec8d8"}
 LETTER = {"Monster": "", "Elite": "E", "RestSite": "R", "Shop": "$", "Unknown": "?", "Treasure": "T", "Boss": "B",
@@ -313,8 +420,11 @@ def header_block(app: Any, lang: str, settings_open: bool) -> dict[str, Any]:
 
 # ---------------------------------------------------------------------- the settings, in the box
 STEPS = {"overlay_scale": (0.6, 2.0, 0.1), "overlay_opacity": (0.3, 1.0, 0.05)}
-CHECKS = (("show_route", "set_route", 0), ("show_card_reward", "set_card", 0), ("show_wants", "set_wants", 1),
-          ("show_event", "set_event", 0), ("show_card_choice", "set_choice", 0), ("show_deck", "set_deck", 0))
+CHECKS = (("show_route", "set_route", 0), ("show_strengths", "set_strengths", 1), ("show_ready", "set_ready", 1),
+          ("show_next_fight", "set_next_fight", 1),
+          ("show_card_reward", "set_card", 0), ("show_wants", "set_wants", 1),
+          ("show_event", "set_event", 0), ("show_card_choice", "set_choice", 0), ("show_deck", "set_deck", 0),
+          ("show_fight_hp", "set_fight_hp", 0), ("show_win", "set_win", 0))
 
 
 def step(key: str, value: Any, d: int) -> Any:
@@ -339,15 +449,17 @@ def settings_blocks(s: Any, lang: str) -> list[dict[str, Any]]:
     """The settings, drawn in the box over the game (the same ones as on the page)."""
     from whatif.i18n import w
 
-    card_on = bool(s.get("show_card_reward"))
     out: list[dict[str, Any]] = [
         {"t": "title", "text": w(lang, "set_title"), "sub": ""},
         {"t": "choice", "key": "language", "text": w(lang, "set_language"), "value": s.get("language") or "en",
          "options": [["en", "English"], ["zh", "中文"]]},
         {"t": "head", "text": w(lang, "set_show")}]
+    parent = ""
     for key, label, sub in CHECKS:
+        if not sub:
+            parent = key
         out.append({"t": "check", "key": key, "text": w(lang, label), "on": bool(s.get(key)), "sub": sub,
-                    "enabled": card_on or not sub})
+                    "enabled": bool(s.get(parent)) or not sub})
     out.append({"t": "head", "text": w(lang, "set_box")})
     for key, label in (("overlay_scale", "set_size"), ("overlay_opacity", "set_opacity")):
         v = s.get(key)
@@ -384,6 +496,14 @@ class Overlay:
         self._settings_open = False  # ⚙ shows the settings in the box; ⚙ again goes back
         self._view = ""  # "panel", "settings" or "idle" (just the header)
         self._last_blocks: list[dict[str, Any]] = []
+        # The header stays; what's below it scrolls (mouse wheel) when it is taller than the box may be.
+        self.head: Any = None
+        self.cv: Any = None  # the scrolling view; self.body sits in it
+        self._thumb: Any = None
+        self._body_item: Any = None
+        self._scroll_key: Any = None  # a new panel starts at the top; the same one keeps its place
+        self._line = 20  # pixels a wheel step moves, a third of a notch
+        self._thumb_at: tuple[int, int, int, int] | None = None
 
     def start(self) -> None:
         if sys.platform != "win32":
@@ -416,8 +536,13 @@ class Overlay:
             self.win.overrideredirect(True)
             self.win.configure(bg=EDGE)
             self.win.attributes("-topmost", True)
-            self.body = tk.Frame(self.win, bg=BG)
-            self.body.pack(fill="both", expand=True, padx=1, pady=1)
+            self.head = tk.Frame(self.win, bg=BG)
+            self.head.pack(fill="x", padx=1, pady=(1, 0))
+            self.cv = tk.Canvas(self.win, bg=BG, highlightthickness=0, bd=0, yscrollincrement=1, height=1)
+            self.cv.pack(fill="both", expand=True, padx=1, pady=(0, 1))
+            self.body = tk.Frame(self.cv, bg=BG)
+            self._body_item = self.cv.create_window(0, 0, window=self.body, anchor="nw")
+            self._thumb = tk.Frame(self.win, bg="#5c6270")  # where you are, when there is more to see
             self.win.update_idletasks()
             self.hwnd = int(user32.GetParent(self.win.winfo_id()) or self.win.winfo_id())
             self._no_activate()
@@ -426,6 +551,9 @@ class Overlay:
             self.root.bind_all("<B1-Motion>", self._on_motion)
             self.root.bind_all("<ButtonRelease-1>", self._on_release)
             self.root.bind_all("<Double-Button-1>", self._on_double)
+            # Windows sends the wheel to the window under the pointer ("scroll inactive windows", on by
+            # default), and Tk to the widget under it, focused or not: the game keeps the focus.
+            self.root.bind_all("<MouseWheel>", self._on_wheel)
             self.win.attributes("-alpha", 0.0)
             self.win.geometry("10x10+-32000+-32000")
             self.win.deiconify()
@@ -439,7 +567,7 @@ class Overlay:
             log.exception("overlay stopped")
         finally:
             self.shown = False
-            self.body = self.win = self.root = None  # drop Tk here, not on another thread at exit
+            self.body = self.head = self.cv = self._thumb = self.win = self.root = None  # drop Tk on its thread
             self._newproc = None
             import gc
 
@@ -506,6 +634,37 @@ class Overlay:
         x, y = drop  # not winfo_x/y: the move may not have been applied yet
         self.app.settings.update({"overlay_x": round((x - r[0]) / r[2], 4), "overlay_y": round((y - r[1]) / r[3], 4)})
         self._geo = ""
+
+    def _on_wheel(self, e: Any) -> None:
+        """Scroll what's below the header: three lines a notch."""
+        if self.cv is None or not self._overflow():
+            return
+        step = int(-e.delta / 120 * 3 * self._line)
+        if step:
+            self.cv.yview_scroll(step, "units")
+            self._place_thumb()
+
+    def _overflow(self) -> int:
+        """How much of what's below the header doesn't fit (pixels)."""
+        return max(0, self.body.winfo_reqheight() - self.cv.winfo_height())
+
+    def _place_thumb(self) -> None:
+        view = self.cv.winfo_height()
+        total = self.body.winfo_reqheight()
+        if total <= view + 1 or view <= 1:
+            at = None
+        else:
+            top, bottom = self.cv.yview()
+            h = min(max(int(view * (bottom - top)), 12), view)
+            at = (self.win.winfo_width() - 6, self.cv.winfo_y() + min(int(top * view), view - h), 3, h)
+        if at == self._thumb_at:
+            return
+        self._thumb_at = at
+        if at is None:
+            self._thumb.place_forget()
+        else:
+            self._thumb.place(x=at[0], y=at[1], width=at[2], height=at[3])
+            self._thumb.lift()
 
     def _on_double(self, e: Any) -> None:
         if getattr(e.widget, "_ov_title", False):  # double-click the title: back to its place
@@ -599,17 +758,26 @@ class Overlay:
             view, body = "idle", []
         bl = [header_block(self.app, lang, self._settings_open)] + body
         sig = json.dumps([view, bl, width, gh, scale, lang], ensure_ascii=False, default=str)
+        key = (view, (panel or {}).get("kind"), (panel or {}).get("seq")) if view == "panel" else (view,)
         if sig != self._sig:
             self._render(bl, width, gh, scale)
             self._sig, self._view = sig, view
         self.win.update_idletasks()
-        height = min(self.body.winfo_reqheight() + 2, int(0.86 * gh))
+        head_h, body_h = self.head.winfo_reqheight(), self.body.winfo_reqheight()
+        view_h = max(1, min(body_h, int(0.86 * gh) - head_h - 2))  # the rest scrolls
+        self.cv.itemconfigure(self._body_item, width=width - 2)
+        self.cv.configure(height=view_h, scrollregion=(0, 0, width - 2, body_h))
+        if key != self._scroll_key:
+            self.cv.yview_moveto(0)
+            self._scroll_key = key
+        height = head_h + view_h + 2
         x, y = place(rect, width, height, s)
         geo = f"{width}x{height}+{x}+{y}"
         if geo != self._geo:
             self.win.geometry(geo)
             self.win.update_idletasks()  # resize now, not on a later idle pass
             self._geo = geo
+        self._place_thumb()
         alpha = min(max(float(s.get("overlay_opacity") or 0.92), 0.3), 1.0)
         if not self.shown or abs(float(self.win.attributes("-alpha")) - alpha) > 0.01:
             self.win.attributes("-alpha", alpha)
@@ -627,9 +795,10 @@ class Overlay:
 
     def _render(self, bl: list[dict[str, Any]], width: int, gh: int, scale: float) -> None:
         tk, tkfont = self.tk, self.tkfont
-        for c in self.body.winfo_children():
+        for c in self.head.winfo_children() + self.body.winfo_children():
             c.destroy()
         px = _px(gh, scale)
+        self._line = max(8, int(px * 1.4))  # one line of text, for the wheel
         self._last_blocks = bl
         f_title = tkfont.Font(family=FONT, size=-int(px * 1.15), weight="bold")
         f_norm = tkfont.Font(family=FONT, size=-px)
@@ -656,8 +825,18 @@ class Overlay:
             elif t == "text":
                 style = b.get("style", "normal")
                 font = f_small if style == "small" else f_norm
-                tk.Label(self.body, text=b["text"], font=font, fg=FG if style == "normal" else MUTED, bg=BG,
+                fg = {"normal": FG, "good": GOOD, "bad": BAD}.get(style, MUTED)
+                tk.Label(self.body, text=b["text"], font=font, fg=fg, bg=BG,
                          wraplength=inner, justify="left", anchor="w").pack(fill="x", padx=pad, pady=(0, int(pad * 0.35)))
+            elif t == "bars":
+                left = pad + (int(px * 1.1) if b.get("indent") else 0)
+                for it in b.get("items", []):
+                    line = tk.Frame(self.body, bg=BG)
+                    line.pack(fill="x", padx=(left, pad), pady=(int(pad * 0.3) if b.get("strong") else 0, int(pad * 0.2)))
+                    self._bar(line, it["d"], b.get("scale", MIN_SCALE), b.get("unit", "points"), inner, px, f_small,
+                              one_sided=bool(b.get("one_sided")), lang=self._lang())
+                    tk.Label(line, text=it["text"], font=f_bold if b.get("strong") else f_small, fg=FG, bg=BG,
+                             anchor="w", justify="left", wraplength=int(inner * 0.5)).pack(side="left", fill="x")
             elif t == "row":
                 self._row(b, inner, pad, px, f_norm, f_bold, f_small)
             elif t in ("choice", "check", "step", "action"):
@@ -667,9 +846,10 @@ class Overlay:
         tk.Frame(self.body, bg=BG, height=int(pad * 0.6)).pack(fill="x")
 
     def _header(self, b: dict[str, Any], pad: int, px: int, f_bold: Any, f_small: Any, inner: int) -> None:
-        """The companion's name and version, its state, and ⚙ (the settings; ⚙ again goes back)."""
+        """The companion's name and version, its state, and ⚙ (the settings; ⚙ again goes back). It stays at
+        the top while the rest scrolls."""
         tk = self.tk
-        top = tk.Frame(self.body, bg=BG, cursor="fleur")
+        top = tk.Frame(self.head, bg=BG, cursor="fleur")
         top.pack(fill="x", padx=pad, pady=(int(pad * 0.7), 0))
         name = tk.Label(top, text=b["text"], font=f_bold, fg=FG, bg=BG)
         name.pack(side="left")
@@ -680,13 +860,13 @@ class Overlay:
                         padx=int(px * 0.3))
         self._clickable(gear, self._toggle_settings, fg=ACCENT if on else MUTED, hover=ACCENT if not on else FG)
         gear.pack(side="right")
-        status = tk.Label(self.body, text=b.get("status", ""), font=f_small, fg="#e8c15a" if b.get("warn") else MUTED,
+        status = tk.Label(self.head, text=b.get("status", ""), font=f_small, fg="#e8c15a" if b.get("warn") else MUTED,
                           bg=BG, anchor="w", justify="left", wraplength=inner, cursor="fleur")
         status.pack(fill="x", padx=pad, pady=(0, int(pad * 0.5)))
         for wdg in (top, name, ver, status):
             wdg._ov_title = True  # type: ignore[attr-defined]
         if len(self._last_blocks) > 1:  # a line between the header and what follows
-            tk.Frame(self.body, bg=EDGE, height=1).pack(fill="x", padx=pad)
+            tk.Frame(self.head, bg=EDGE, height=1).pack(fill="x", padx=pad)
 
     def _control(self, b: dict[str, Any], inner: int, pad: int, px: int, f_norm: Any, f_bold: Any,
                  f_small: Any) -> None:
@@ -742,13 +922,55 @@ class Overlay:
         color = ACCENT if b.get("pick") else FG
         tk.Label(top, text=("▶ " if b.get("pick") else "") + b["label"], font=f_bold, fg=color, bg=BG,
                  anchor="w", wraplength=inner, justify="left").pack(side="left", fill="x")
-        if b.get("tag"):
-            tk.Label(self.body, text=b["tag"], font=f_small, fg=MUTED, bg=BG, anchor="w").pack(fill="x", padx=pad)
+        for extra in (b.get("tag"), b.get("fight")):
+            if extra:
+                tk.Label(self.body, text=extra, font=f_small, fg=MUTED, bg=BG, anchor="w", justify="left",
+                         wraplength=inner).pack(fill="x", padx=pad)
+        if b.get("bar"):
+            line = tk.Frame(self.body, bg=BG)
+            line.pack(fill="x", padx=pad, pady=(int(pad * 0.1), int(pad * 0.1)))
+            self._bar(line, b["bar"]["d"], b["bar"]["scale"], "points", inner, px, f_small, lang=self._lang(),
+                      side="left")
         lines = b.get("reasons") or ([b["reason"]] if b.get("reason") else [])
         for k, line in enumerate(lines):
             tk.Label(self.body, text="· " + line, font=f_small, fg=FG if b.get("pick") else MUTED, bg=BG,
                      wraplength=inner, justify="left", anchor="w").pack(
                 fill="x", padx=pad, pady=(0, int(pad * 0.2) if k == len(lines) - 1 else 0))
+
+    def _lang(self) -> str:
+        try:
+            return str(self.app.settings.get("language") or "en")
+        except Exception:  # noqa: BLE001
+            return "en"
+
+    def _bar(self, parent: Any, d: float, scale: float, unit: str, inner: int, px: int, f_small: Any, *,
+             one_sided: bool = False, lang: str = "en", side: str = "right") -> None:
+        """A bar for a number: from the middle, green to the right for gains and red to the left for losses
+        (``one_sided``: from the left edge, for HP lost); then the number."""
+        from whatif.i18n import w
+
+        tk = self.tk
+        bw, bh = int(inner * 0.3), max(8, int(px * 0.7))
+        box = tk.Frame(parent, bg=BG)
+        box.pack(side=side)
+        cv = tk.Canvas(box, width=bw, height=bh, bg=BG, highlightthickness=0, bd=0)
+        cv.pack(side="left", pady=(int(px * 0.15), 0))
+        cv.create_rectangle(0, 0, bw, bh, fill=BAR_BG, outline="")
+        color = BAD if one_sided or d < 0 else GOOD
+        frac = min(1.0, abs(d) / max(scale, 1e-9))
+        if one_sided:
+            if frac > 0:
+                cv.create_rectangle(0, 0, max(1, int(bw * frac)), bh, fill=BAD, outline="")
+        else:
+            mid = bw // 2
+            n = int(mid * frac)
+            if n > 0:
+                cv.create_rectangle(mid, 0, mid + n, bh, fill=color, outline="") if d > 0 else \
+                    cv.create_rectangle(mid - n, 0, mid, bh, fill=color, outline="")
+            cv.create_line(mid, 0, mid, bh, fill=MUTED)
+        text = w(lang, "ov_hp", f"{abs(d):.0f}") if unit == "hp" else w(lang, "ov_points", _signed(d))
+        tk.Label(box, text=text, font=f_small, fg=color if round(d, 1) else MUTED, bg=BG,
+                 width=max(7, len(text))).pack(side="left", padx=(int(px * 0.4), int(px * 0.3)))
 
     def _map(self, b: dict[str, Any], inner: int, height: int, pad: int) -> None:
         tk = self.tk
@@ -796,3 +1018,9 @@ class Overlay:
             letter = LETTER.get(n["type"], "")
             if letter and r >= 6:
                 cv.create_text(x, y, text=letter, fill="#15171d", font=(FONT, -max(8, int(r * 1.2)), "bold"))
+        for node, num in m.get("next", []):  # the rooms you can go to next, numbered as in the rows below
+            if node in nodes:
+                x, y = xy(nodes[node])
+                tx, ty = x + rad * 1.25, y + rad * 1.25
+                cv.create_oval(tx - rad * 0.85, ty - rad * 0.85, tx + rad * 0.85, ty + rad * 0.85, fill=FG, outline=BG)
+                cv.create_text(tx, ty, text=str(num), fill="#15171d", font=(FONT, -max(9, int(rad * 1.3)), "bold"))

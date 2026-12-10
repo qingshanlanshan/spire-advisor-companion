@@ -150,7 +150,12 @@ def test_the_settings_in_the_box(tmp_path, lang):
     assert bl[0]["t"] == "title" and "buttons" not in bl[0]
     checks = {b["key"]: b for b in bl if b["t"] == "check"}
     assert set(checks) == {"show_route", "show_card_reward", "show_wants", "show_event", "show_card_choice",
-                           "show_deck"}
+                           "show_deck", "show_win", "show_strengths", "show_ready", "show_next_fight", "show_fight_hp"}
+    for k in ("show_strengths", "show_ready", "show_next_fight"):  # every extra is its own switch, under its panel
+        assert checks[k]["sub"] == 1 and checks[k]["enabled"]
+    s.update({"show_route": False})
+    assert not {b["key"]: b for b in settings_blocks(s, lang) if b["t"] == "check"}["show_ready"]["enabled"]
+    s.update({"show_route": True})
     steps = {b["key"]: b for b in bl if b["t"] == "step"}
     assert set(steps) == {"overlay_scale", "overlay_opacity", "logs_keep"}
     assert not any(b["t"] == "action" and b.get("changes") for b in bl)  # not moved: no "put it back"
@@ -460,3 +465,229 @@ def test_the_route_from_a_map_preview(link, engine, run_exchanges):
     for ex in maps[-2:]:
         out = engine.compare(ex, lang="en", cache=False)
         assert out["routes"] and out["rows"]
+
+
+@pytest.mark.parametrize("lang", ["en", "zh"])
+def test_bars_status_and_fights(lang):
+    """Each extra is a switch: win-chance bars (against Skip), the run's strengths, weaknesses and readiness, HP
+    lost in fights like the next rooms, and HP in fights (expected and lost)."""
+    from companion.overlay import blocks
+    from whatif.i18n import w
+
+    base = {"seq": 1, "floor": 12, "act": 1, "lang": lang, "by_hand": False, "status": "ready", "error": ""}
+    rows = [{"row": i, "label": f"Upgrade c{i}", "share": 0.5 / (i + 1), "reasons": ["why"], "delta": d, "ref": False}
+            for i, d in enumerate((2.5, -1.0, 0.2, 0.1, 0.0))]
+    up = dict(base, kind="choice", data={"pick_row": 0, "upgrade": True, "rows": rows, "ref_label": "x"})
+    off = blocks(up, _Settings(show_win=False))
+    assert len([b for b in off if b["t"] == "row"]) == 3 and not any(b.get("bar") for b in off)
+    on = blocks(up, _Settings(show_win=True))
+    bars = [b["bar"] for b in on if b["t"] == "row"]
+    assert bars[0]["d"] == 2.5 and bars[1]["d"] == -1.0 and bars[0]["scale"] == 2.5
+    assert len(on) == len(off)  # just the bars: no note explaining them
+    # an option whose relic gives something random on pickup: no bar, and a line saying why
+    rows[1].update(delta=None, no_bar=True)
+    r1 = [b for b in blocks(up, _Settings(show_win=True)) if b["t"] == "row"][1]
+    assert r1["bar"] is None and r1["tag"] == w(lang, "bar_none_pickup")
+    assert not [b for b in blocks(up, _Settings(show_win=False)) if b["t"] == "row"][1]["tag"]
+    rows[1].update(delta=-1.0, no_bar=False)
+    rows[1].update(avg_n=93)  # a random relic: the average of what it can be
+    r1 = [b for b in blocks(up, _Settings(show_win=True)) if b["t"] == "row"][1]
+    assert r1["bar"] is not None and r1["tag"] == w(lang, "bar_avg", 93) and "93" in r1["tag"]
+    rows[1].update(avg_n=0)
+    rows[1].update(chosen="Bash+, Defend+ ×2")  # the upgrades it would pick (Yummy Cookie)
+    r1 = [b for b in blocks(up, _Settings(show_win=True)) if b["t"] == "row"][1]
+    assert r1["bar"] is not None and r1["tag"] == w(lang, "bar_best_upg", "Bash+, Defend+ ×2")
+    rows[1].update(chosen="")
+    assert not any(b.get("pwin") or "ov_win" in str(b) for b in on)  # no win chance itself: SpireAdvisor shows it
+    card = dict(base, kind="card", data={"ref_label": "Skip", "rows": [
+        {"row": 1, "label": "Take A", "share": 0.7, "delta": 1.5, "ref": False, "reasons": []},
+        {"row": 0, "label": "Skip", "share": 0.3, "delta": 0.0, "ref": True, "reasons": []}]},
+        last_fight={"room": "Elite", "floor": 11, "lost": 16, "expected_start": 24.2})
+    bl = blocks(card, _Settings(show_win=True, show_fight_hp=True))
+    rws = [b for b in bl if b["t"] == "row"]
+    assert rws[0]["bar"]["d"] == 1.5 and rws[1]["bar"] is None  # the reference has no bar
+    assert "16" in bl[1]["text"] and "24" in bl[1]["text"]  # the last fight, under the title
+    assert not any("16" in b.get("text", "") for b in blocks(card, _Settings(show_win=True, show_fight_hp=False)))
+
+    route = dict(base, kind="route", data={"pick_row": 1, "routes": [], "rows": [
+        {"row": 1, "label": "Elite", "share": 0.6, "reasons": ["r"], "first_type": "Elite"},
+        {"row": 2, "label": "Shop", "share": 0.4, "reasons": [], "first_type": "Shop"}],
+        "next_fights": {"Elite": {"n": 3, "lost": 15.3, "expected": 18.0, "source": "run"}},
+        "status": {"strengths": [{"text": "Bulk Up+", "points": 6.5}], "weaknesses": [{"text": "Short on draw", "points": -2.5}],
+                   "ready": {"text": "Ready.", "ok": True}}})
+    full = blocks(route, _Settings(show_strengths=True, show_ready=True, show_next_fight=True))
+    _check(full)
+    elite = next(b for b in full if b["t"] == "row" and b["label"] == "Elite")
+    assert "15" in elite["fight"] and "18" in elite["fight"] and w(lang, "nf_Elite") in elite["fight"]
+    assert not next(b for b in full if b["t"] == "row" and b["label"] == "Shop")["fight"]
+    bars = [b for b in full if b["t"] == "bars"]
+    assert [x["d"] for b in bars for x in b["items"]] == [6.5, -2.5] and bars[0]["scale"] == 6.5
+    assert any(b.get("style") == "good" and b["text"] == "Ready." for b in full)
+    bare = blocks(route, _Settings())
+    assert not any(b["t"] == "bars" or b.get("fight") or b.get("style") == "good" for b in bare)
+
+    fight = dict(base, kind="fight", data={"fight": {"room": "Boss", "floor": 17, "start_hp": 61, "max_hp": 75,
+                                                     "hp_now": 40, "lost": 21, "done": False,
+                                                     "expected_start": 24.4, "expected_now": 26.0}})
+    bl = blocks(fight, _Settings(show_fight_hp=True))
+    _check(bl)
+    assert bl[0]["text"] == w(lang, "ov_fight_Boss")
+    # the model's prediction for the whole fight, when it began and now; then what it has cost: no minus signs
+    assert any(b["t"] == "head" and b["text"] == w(lang, "ov_fight_pred") for b in bl)
+    bars = [b for b in bl if b["t"] == "bars"]
+    assert [round(x["d"]) for b in bars for x in b["items"]] == [24, 26, 21]
+    assert bars[0]["scale"] == bars[1]["scale"] == 26  # one scale, so the bars compare
+    healed = dict(card, last_fight={"room": "Monster", "floor": 3, "lost": -5, "expected_start": -1.4})
+    text = blocks(healed, _Settings(show_fight_hp=True))[1]["text"]
+    assert w(lang, "ov_last_fight_heal", w(lang, "fr_Monster"), 3, 5) in text and w(lang, "ov_last_fight_exp_gain", 1.4) in text
+
+
+def test_the_fight_panel_and_its_switch():
+    from whatif.fights import Fight
+
+    a = _auto([("MAP", False), ("COMBAT", True)], show_fight_hp=True)
+    assert a.target() is None  # no fight followed yet
+    a._fights = SimpleNamespace(fights=lambda game: [Fight(1, 11, "Elite", 1, 60, 75, 40.0, 50, 42.0)])
+    p = a.panel()
+    assert p["kind"] == "fight" and p["status"] == "ready" and p["data"]["fight"]["lost"] == 10
+    a.app.settings["show_fight_hp"] = False
+    assert a.target() is None
+    assert all(t[0] != "fight" for t in a._jobs())  # nothing to compute for it
+
+
+def test_status_points():
+    from types import SimpleNamespace as N
+
+    from whatif import status
+    from whatif.i18n import w
+
+    facts = {"hp": 41, "max_hp": 75, "gold": 120}
+    ab = lambda kind, label="", key=None, n=0: N(kind=kind, label=label, key=key, n=n)  # noqa: E731
+    now = 0.90
+    done = [(ab("card", "Hologram ×3"), 0.84), (ab("relic", "Vajra"), 0.88), (ab("card", "Hailstorm"), 0.92),
+            (ab("gold", "Gold"), 0.895), (ab("hp", "HP"), 0.93), (ab("concept", key="draw"), 0.925),
+            (ab("concept", key="aoe"), 0.89), (ab("boss", "Vantom", 7), 0.93), (ab("boss", "Vantom", 8), 0.92),
+            (ab("elites", n=3), 0.85)]
+    for lang in ("en", "zh"):
+        out = status.summarise(lang, now, done, facts)
+        good = [(x["text"], round(x["points"], 1)) for x in out["strengths"]]
+        bad = [(x["text"], round(x["points"], 1)) for x in out["weaknesses"]]
+        assert good[0] == (status.why._item("Hologram ×3", "card", lang), 6.0) and good[1][1] == 2.0
+        assert len(good) == 2  # gold (0.5 points) is noise
+        assert (w(lang, "st_hp", 41, 75), -3.0) in bad and (w(lang, "st_boss_bad", "Vantom"), -2.5) in bad
+        assert (w(lang, "st_short", status.why._cname("draw", lang)), -2.5) in bad and len(bad) == 3
+        assert out["ready"]["ok"] is True and "5.0" in out["ready"]["text"]
+    worse = status.summarise("en", now, [(ab("elites", n=2), 0.93)], facts)
+    assert worse["ready"]["ok"] is False
+
+
+def test_next_rooms_are_numbered(link, run_exchanges):
+    """The rooms you can go to next are numbered 1, 2, ... from left to right, in the labels and on the map:
+    "left" and "right" don't say which room, when there are several on a side."""
+    from whatif import labels
+    from whatif.i18n import w
+
+    S = link.S
+    seen = 0
+    for ex in run_exchanges:
+        if ex.op != "infer" or not ex.frame:
+            continue
+        f = link.parse(ex.frame)
+        if S.Kind(int(f.kind)).name != "MAP":
+            continue
+        nums = labels.next_node_numbers(link, f)
+        if not nums:
+            continue
+        seen += 1
+        nodes = f.table(S.Table.MAP_NODES)
+        order = sorted(nums, key=lambda r: nums[r])
+        assert sorted(nums.values()) == list(range(1, len(nums) + 1))
+        cols = [int(nodes[r][S.MapNodeCol.COL]) for r in order]
+        assert cols == sorted(cols)
+        acts = f.table(S.Table.ACTIONS)
+        for i, a in enumerate(acts):
+            if int(a[S.ActionCol.VERB]) == S.Verb.TRAVEL:
+                r = int(a[S.ActionCol.SRC_ROW])
+                pt = link.vname("enum:MapPointType", int(nodes[r][S.MapNodeCol.POINT_TYPE]))
+                for lang in ("en", "zh"):
+                    assert labels.action_label(link, f, i, lang) == w(lang, "go", nums[r], w(lang, pt))
+    if not seen:
+        pytest.skip("no map screens in the logged runs")
+
+
+def test_fights_from_a_logged_run(link, run_exchanges):
+    """Every fight starts with the model's expectation and ends at the first screen outside combat; the next
+    rooms get what such fights cost in this act."""
+    from whatif import fights
+
+    fl = fights.FightLog()
+    for ex in run_exchanges:
+        fl.feed(link, ex)
+    allf = [x for g in fl.games.values() for x in g]
+    done = [x for x in allf if x.done]
+    if len(done) < 3:
+        pytest.skip("too few fights in the logged runs")
+    assert all(x.room in fights.ROOMS for x in allf)
+    assert sum(x.expected_start is not None for x in done) >= len(done) - 1
+    assert all(x.lost == x.start_hp - x.end_hp for x in done)
+    x = done[0]
+    avg = fights.averages(done, x.act, x.room)
+    assert avg["n"] >= 1 and avg["lost"] == pytest.approx(
+        sum(y.lost for y in done if (y.act, y.room) == (x.act, x.room)) / avg["n"])
+    nf = fights.next_fights([], done, x.act, x.character)
+    assert nf[x.room]["source"] == "logs"
+    assert fights.next_fights(done, [], x.act, x.character)[x.room]["source"] == "run"
+
+
+def test_upgrades_and_relic_choices(link, engine, run_exchanges):
+    """Upgrade screens: one row per card, best first, the top ones saying what the upgrade changes. An Ancient's
+    relic choices are named by their relics, and each has a win chance after taking it."""
+    from whatif import labels, options, pickup, states
+    from whatif.frame_edit import EditableFrame
+    from whatif.i18n import w
+
+    S = link.S
+    ups = rel = 0
+    for ex in run_exchanges:
+        f = link.parse(ex.frame)
+        if bool(f.gvals[int(S.G.IN_COMBAT)]) or ex.header.get("peek"):
+            continue
+        kind = S.Kind(int(f.kind)).name
+        if kind == "CARD_SELECT" and int(f.kind_sub) == int(S.CardSelectSub.DECK_UPGRADE) and f.n_actions >= 3 and ups < 2:
+            engine._picks.clear()
+            for lang in ("en", "zh"):
+                res = engine.picks(ex, lang, "card")
+                assert res["upgrade"] and res["title"] == w(lang, "ov_upgrade")
+                labs = [r["label"] for r in res["rows"]]
+                assert len(labs) == len(set(labs))  # copies of a card are one choice
+                top = res["rows"][0]
+                assert res["pick_row"] == top["row"] and top["label"].startswith(w(lang, "upg_label", ""))
+                assert top["reasons"][0].startswith(w(lang, "upg_change", "")[:3])
+                assert all("{" not in x and "%" not in x for r in res["rows"] for x in r["reasons"])
+                assert 0 < res["now"]["pwin"] < 1 and res["now"]["floors"] >= 0
+                assert sum(r["pwin"] is not None for r in res["rows"]) >= 2  # the deck after each upgrade
+            ups += 1
+        if kind == "EVENT":
+            opt_rows = [r for r in range(len(f.table(S.Table.OPTIONS))) if labels.option_refs(link, f, r)[0]]
+            if len(opt_rows) < 2 or rel >= 2:
+                continue
+            for r in opt_rows:
+                lab = labels.option_label(link, f, r, "en")
+                assert lab != "Relic Option" and labels.offered_item_label(link, f, r, "en") == lab
+            src = EditableFrame.from_frame(link, f)
+            base = states.after_room_map(src)
+            held = lambda e: sum(int(x[int(S.RelicCol.ZONE)]) == states.OWNED for x in e.tab(S.Table.RELICS))  # noqa: E731
+            for ch in options.choices(link, f, src, base, "en"):
+                if ch.variants and not ch.is_ref:
+                    try:
+                        e = ch.variants[0][1](base.copy())
+                    except pickup.Unbuildable:  # a random relic on pickup: no state, so no bar
+                        continue
+                    assert held(e) == held(base) + 1  # the relic (a swap gives one back and takes one)
+                    e.frame()
+            engine._picks.clear()
+            res = engine.picks(ex, "en", "event")
+            assert all(x["pwin"] is not None or x.get("no_bar") for x in res["rows"])  # a bar, or why not
+            rel += 1
+    if not ups and not rel:
+        pytest.skip("no upgrade screen or relic choice in the logged runs")

@@ -17,6 +17,11 @@ DEFAULTS: dict[str, Any] = {
     "show_event": True,            # reasons on event options
     "show_card_choice": True,      # reasons when choosing cards (remove, upgrade, transform, ...)
     "show_deck": True,             # deck check when the deck view is opened
+    "show_win": True,              # bars: the change in win chance after each choice, against Skip / no change
+    "show_strengths": True,        # route plan: the run's strengths and weaknesses, in win-chance points
+    "show_ready": True,            # route plan: ready for the elites ahead, or not
+    "show_next_fight": True,       # route plan: HP lost in fights like the next rooms (this act, or logged runs)
+    "show_fight_hp": True,         # in fights: expected HP loss (start and now) and HP lost; the last fight after
     "overlay_scale": 1.0,          # text size
     "overlay_opacity": 0.92,
     "overlay_x": -1.0,             # where the box was dragged to, as a share of the game's picture (-1: right side)
@@ -33,7 +38,7 @@ DEFAULTS: dict[str, Any] = {
     "stop_after_idle_min": 0,      # stop when neither the game nor the page was used this long (0 = never)
 }
 PUBLIC_EDITABLE = ("language", "show_route", "show_card_reward", "show_wants", "show_event", "show_card_choice",
-                   "show_deck", "overlay_scale", "overlay_opacity", "overlay_x", "overlay_y", "logs_keep")
+                   "show_deck", "show_win", "show_strengths", "show_ready", "show_next_fight", "show_fight_hp", "overlay_scale", "overlay_opacity", "overlay_x", "overlay_y", "logs_keep")
 LOGS_KEEP = (1, 2, 3, 5, 10, 20, 30, 50)  # the choices offered
 
 

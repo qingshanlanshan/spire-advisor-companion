@@ -40,6 +40,72 @@ def _item_name(link: ModLink, f: Any, table: int, row: int, lang: str = "en") ->
     return "?"
 
 
+_ITEM_ID = {"CARDS": "CARD_ID", "RELICS": "RELIC_ID", "POTIONS": "POTION_ID"}
+
+
+def _item_id(link: ModLink, f: Any, table: int, row: int) -> int:
+    S = link.S
+    name = S.Table(table).name
+    col = getattr(_col_enum(S, name), _ITEM_ID[name])
+    return int(f.table(table)[row][int(col)])
+
+
+def _col_enum(S: Any, table_name: str) -> Any:
+    return {"CARDS": S.CardCol, "RELICS": S.RelicCol, "POTIONS": S.PotionCol}[table_name]
+
+
+def _owned(link: ModLink, f: Any, table: int, row: int) -> bool:
+    """Whether the player already has an item like this one (a deck card, a relic they hold)."""
+    S = link.S
+    item = _item_id(link, f, table, row)
+    rows = f.table(table)
+    if table == S.Table.CARDS:
+        K = S.CardCol
+        return any(int(c[K.CARD_ID]) == item and int(c[K.ZONE]) == int(S.Zone.DECK) for i, c in enumerate(rows) if i != row)
+    if table == S.Table.RELICS:
+        R = S.RelicCol
+        return any(int(x[R.RELIC_ID]) == item and int(x[R.ZONE]) == 1 for i, x in enumerate(rows) if i != row)
+    return False
+
+
+def option_refs(link: ModLink, f: Any, row: int) -> tuple[tuple[int, int] | None, list[tuple[int, int]], bool]:
+    """The item an option gives (table, row), the other items that come with it, and whether the first of those is
+    swapped for the second (Touch of Orobas: your Cracked Core becomes an Infused Core; Archaic Tooth: a starting
+    card becomes its ancient version). (None, [], False) when the option points at no item."""
+    S = link.S
+    T, O = S.Table, S.OptionCol
+    o = f.table(T.OPTIONS)[row]
+    main = (int(o[O.REF_TABLE]), int(o[O.REF_ROW]))
+    kinds = (int(T.CARDS), int(T.RELICS), int(T.POTIONS))
+    if main[1] < 0 or main[0] not in kinds or main[1] >= len(f.table(main[0])):
+        return None, [], False
+    extra: list[tuple[int, int]] = []
+    off, cnt = int(o[O.REF_OFF]), int(o[O.REF_CNT])
+    if off >= 0 and cnt > 0 and hasattr(T, "REFS"):
+        refs, R = f.table(T.REFS), S.RefCol
+        for j in range(off, min(off + cnt, len(refs))):
+            t, r = int(refs[j][R.ENT_TABLE]), int(refs[j][R.ENT_ROW])
+            if (t, r) != main and t in kinds and 0 <= r < len(f.table(t)):
+                extra.append((t, r))
+    swap = len(extra) == 2 and extra[0][0] == extra[1][0] and _owned(link, f, *extra[0])
+    return main, extra, swap
+
+
+def offered_item_label(link: ModLink, f: Any, row: int, lang: str) -> str:
+    """"Electric Shrymp", "Blood-Soaked Rose + Enthralled", "Touch of Orobas (Cracked Core → Infused Core)";
+    "" when the option points at no item."""
+    main, extra, swap = option_refs(link, f, row)
+    if main is None:
+        return ""
+    name = _item_name(link, f, *main, lang)
+    if swap:
+        a, b = (_item_name(link, f, *x, lang) for x in extra)
+        return f"{name}（{a} → {b}）" if lang == "zh" else f"{name} ({a} → {b})"
+    if extra:
+        return name + " + " + ("、" if lang == "zh" else ", ").join(_item_name(link, f, *x, lang) for x in extra)
+    return name
+
+
 def option_label(link: ModLink, f: Any, row: int, lang: str) -> str:
     S = link.S
     opts = f.table(S.Table.OPTIONS)
@@ -66,6 +132,9 @@ def option_label(link: ModLink, f: Any, row: int, lang: str) -> str:
     if kind == S.OptionKind.TREASURE_RELIC and ref_r >= 0:
         return _item_name(link, f, ref_t, ref_r, lang)
     if kind == S.OptionKind.EVENT_OPTION:
+        item = offered_item_label(link, f, row, lang)  # an Ancient's relic choices are all titled "Relic Option"
+        if item:
+            return item
         if ".options." in key:  # the vocabulary holds the full key: <EVENT>.pages.<PAGE>.options.<OPTION>
             title = names.text(link, "events", f"{key}.title", lang)
         else:
@@ -91,6 +160,16 @@ def event_title(link: ModLink, f: Any, lang: str) -> str:
     return names.text(link, "events", f"{ev}.title", lang) or ev.replace("_", " ").title()
 
 
+def next_node_numbers(link: ModLink, f: Any) -> dict[int, int]:
+    """The rooms you can go to next, numbered 1, 2, ... from left to right (as on the map): {node row: number}.
+    "Left" and "right" don't say which, when there are more than one on a side."""
+    S = link.S
+    acts, nodes = f.table(S.Table.ACTIONS), f.table(S.Table.MAP_NODES)
+    rows = {int(a[S.ActionCol.SRC_ROW]) for a in acts if int(a[S.ActionCol.VERB]) == S.Verb.TRAVEL}
+    rows = sorted((r for r in rows if 0 <= r < len(nodes)), key=lambda r: (int(nodes[r][S.MapNodeCol.COL]), r))
+    return {r: i + 1 for i, r in enumerate(rows)}
+
+
 def action_label(link: ModLink, f: Any, row: int, lang: str = "en") -> str:
     S = link.S
     acts = f.table(S.Table.ACTIONS)
@@ -114,12 +193,10 @@ def action_label(link: ModLink, f: Any, row: int, lang: str = "en") -> str:
         return w(lang, "discard_potion", _item_name(link, f, src_t, src_r, lang))
     if verb == V.TRAVEL:
         nodes = f.table(S.Table.MAP_NODES)
-        if 0 <= src_r < len(nodes):
-            n = nodes[src_r]
-            col, cur = int(n[S.MapNodeCol.COL]), int(f.gvals[S.G.CUR_COL])
-            side = "left" if col < cur else "right" if col > cur else "straight"
-            pt = link.vname("enum:MapPointType", int(n[S.MapNodeCol.POINT_TYPE]))
-            return w(lang, "go", w(lang, side), w(lang, pt))
+        num = next_node_numbers(link, f).get(src_r)
+        if num is not None:
+            pt = link.vname("enum:MapPointType", int(nodes[src_r][S.MapNodeCol.POINT_TYPE]))
+            return w(lang, "go", num, w(lang, pt))
         return w(lang, "unknown", row)
     if verb == V.SELECT_CARD:
         return w(lang, "select", card_name(link, f, src_r, lang))

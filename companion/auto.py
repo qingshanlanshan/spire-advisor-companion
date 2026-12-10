@@ -5,6 +5,10 @@
 - Card reward, event, card choice: the model's pick on the screen and the reason for each option.
 - Deck check: when the deck view is opened (from the bridge mod), for the deck as of the last screen outside
   combat.
+- Fight: in combat, the HP the model expected the fight to cost (at its start and now) and what it has cost so
+  far, from SpireAdvisor's own replies (no extra work). The route plan and card rewards also say what the last
+  fight cost, and the route plan what fights like the next rooms have cost you.
+- Run status (route plan): strengths, weaknesses and whether the deck is ready for the elites ahead.
 
 One analysis runs at a time on the companion's own copy of the model; the newest screen goes first. Each panel
 can be turned off in the settings, and a turned-off panel is never computed.
@@ -19,7 +23,7 @@ from typing import Any
 log = logging.getLogger("companion.auto")
 
 SETTING = {"route": "show_route", "card": "show_card_reward", "event": "show_event", "choice": "show_card_choice",
-           "deck": "show_deck"}
+           "deck": "show_deck", "fight": "show_fight_hp"}
 KEEP = 16  # results kept
 
 
@@ -44,6 +48,34 @@ class Auto:
         self._results: dict[tuple[str, int, str], tuple[str, Any]] = {}
         self.busy: tuple[str, int, str] | None = None
         self.version = 0
+        self._fights: Any = None  # whatif.fights.FightLog, fed every exchange
+        self._logged: Any = None  # whatif.fights.LoggedFights
+
+    def on_exchange(self, ex: Any) -> None:
+        """Recorder listener (its worker thread): follow the fights, then wake the worker."""
+        link = self.app.link
+        if link is not None:
+            try:
+                if self._fights is None:
+                    from whatif.fights import FightLog
+
+                    self._fights = FightLog()
+                self._fights.feed(link, ex)
+            except Exception:  # noqa: BLE001
+                log.exception("could not follow the fight")
+        self.poke()
+
+    def fights(self, game: str) -> list[Any]:
+        return self._fights.fights(game) if self._fights is not None else []
+
+    def _key(self, name: str, ex: Any) -> tuple[str, int, str]:
+        """A result's key: the screen, the language, and for the route plan which extras were asked for."""
+        s = self.app.settings
+        lang = str(s.get("language"))
+        if name == "route":
+            lang += "|" + "".join(c for c, k in (("s", "show_strengths"), ("r", "show_ready"), ("n", "show_next_fight"))
+                                  if s.get(k))
+        return (name, ex.seq, lang)
 
     def start(self) -> None:
         threading.Thread(target=self._loop, name="auto", daemon=True).start()
@@ -114,6 +146,11 @@ class Auto:
                 if i is not None and i.kind == "MAP":
                     return ("route", e, i, True)
             return None
+        if ci is not None and ci.in_combat:
+            fl = self.fights(cur.game)
+            if self._on("fight") and fl and not fl[-1].done:
+                return ("fight", cur, ci, False)
+            return None
         if ci is not None and ci.panel is not None and self._on(ci.panel):
             return (ci.panel, cur, ci, False)
         return None
@@ -125,11 +162,20 @@ class Auto:
             return None
         name, ex, info, by_hand = t
         lang = str(self.app.settings.get("language"))
-        key = (name, ex.seq, lang)
-        with self._lock:
-            res = self._results.get(key)
         out: dict[str, Any] = {"kind": name, "seq": ex.seq, "floor": info.floor, "act": info.act, "lang": lang,
                                "by_hand": by_hand, "status": "working", "data": None, "error": ""}
+        fl = self.fights(ex.game)
+        if name == "fight":  # nothing to compute: SpireAdvisor's replies have it all
+            if not fl:
+                return None
+            out["status"], out["data"] = "ready", {"fight": fl[-1].view()}
+            return out
+        done = [x for x in fl if x.done]
+        if done and name in ("route", "card"):
+            out["last_fight"] = done[-1].view()
+        key = self._key(name, ex)
+        with self._lock:
+            res = self._results.get(key)
         if res is not None:
             if res[0] == "ok":
                 if name in ("event", "choice") and len(res[1].get("rows", [])) < 2:
@@ -146,7 +192,7 @@ class Auto:
         """What to compute: what's on screen, then the current decision's panel (ready before it's needed)."""
         jobs: list[tuple[str, Any]] = []
         t = self.target()
-        if t is not None:
+        if t is not None and t[0] != "fight":
             jobs.append((t[0], t[1]))
         exs = self._exchanges()
         if exs:
@@ -167,9 +213,8 @@ class Auto:
 
     def _step(self) -> bool:
         """Run the first job not done yet; True if one ran (there may be more)."""
-        lang = str(self.app.settings.get("language"))
         for name, ex in self._jobs():
-            key = (name, ex.seq, lang)
+            key = self._key(name, ex)
             with self._lock:
                 if key in self._results:
                     continue
@@ -178,12 +223,21 @@ class Auto:
         return False
 
     def _run(self, name: str, ex: Any, key: tuple[str, int, str]) -> None:
-        lang = key[2]
+        lang, extras = (key[2].split("|", 1) + [""])[:2]
         self.busy = key
         try:
             eng = self.app.get_engine()
             if name in ("route", "card"):
                 data = eng.compare(ex, lang=lang)
+                if name == "route":
+                    data = dict(data)
+                    if "s" in extras or "r" in extras:
+                        try:
+                            data["status"] = eng.status(ex, lang)
+                        except Exception:  # noqa: BLE001 - the route plan still stands
+                            log.exception("run status failed")
+                    if "n" in extras:
+                        data["next_fights"] = self._next_fights(ex)
             elif name == "event":
                 data = eng.picks(ex, lang, "event")
             elif name == "choice":
@@ -203,6 +257,28 @@ class Auto:
                 for k in sorted(self._results, key=lambda k: k[1])[:len(self._results) - KEEP]:
                     del self._results[k]
             self.version += 1
+
+    def _next_fights(self, ex: Any) -> dict:
+        """What fights like the next rooms have cost: this run's act, else the logged runs (read once)."""
+        try:
+            from companion import paths
+            from companion.gamelog import _safe
+            from whatif import fights
+
+            link = self.app.link
+            f = link.parse(ex.frame)
+            S = link.S
+            act = int(f.gvals[int(S.G.ACT_INDEX)]) + 1
+            char = int(f.table(S.Table.SEATS)[0][int(S.SeatCol.CHARACTER_ID)])
+            if self._logged is None:
+                self._logged = fights.LoggedFights(paths.companion_data_dir() / "fight_summary.json")
+            logs = sorted((paths.companion_data_dir() / "logs").glob("*.sarec.gz"))
+            mine = {p.name for p in logs if _safe(ex.game) in p.name}
+            logged = self._logged.load(link, logs, skip=mine)
+            return fights.next_fights(self.fights(ex.game), logged, act, char)
+        except Exception:  # noqa: BLE001
+            log.exception("could not sum up the fights")
+            return {}
 
     def forget(self) -> None:
         """Drop all results (the language or the what-if code changed)."""
