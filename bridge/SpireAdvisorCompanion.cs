@@ -1,9 +1,9 @@
-// SpireAdvisorCompanionBridge: starts SpireAdvisor Companion with the game (the way SpireAdvisor starts its own
-// server) and tells it which game screens are open (the deck view, the map, ...), so its overlay can show the right
-// panel. It does nothing unless SpireAdvisor itself is loaded: its manifest depends on SpireAdvisor, so the game
+// SpireAdvisorCompanion (the mod in our drop-in folder): starts SpireAdvisor Companion with the game (the way
+// SpireAdvisor starts its own server), tells it which game screens are open (the deck view, the map, ...), so it
+// can show the right panel, and draws its box in the game (Box.cs). It does nothing unless SpireAdvisor itself is loaded: its manifest depends on SpireAdvisor, so the game
 // loads it right after SpireAdvisor and not at all without it, and it checks again here.
-// Read-only: it only looks at which screens are visible and sends a short UDP message to 127.0.0.1 a few times a
-// second. It changes nothing in the game or in other mods.
+// Read-only: it only looks at which screens are visible, sends a short UDP message to 127.0.0.1 a few times a
+// second, and reads the box the companion sends back. It changes nothing in the game or in other mods.
 // Written for the C# 5 compiler that ships with Windows (no .NET SDK needed); built by bridge/build.py.
 using System;
 using System.Collections.Generic;
@@ -20,13 +20,13 @@ using MegaCrit.Sts2.Core.Nodes.Screens.Capstones;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
 
-namespace SpireAdvisorCompanionBridge
+namespace SpireAdvisorCompanion
 {
     [ModInitializer("Init")]
     public static class Bridge
     {
-        const string Tag = "[SpireAdvisorCompanionBridge] ";
-        const string Name = "SpireAdvisorCompanionBridge";
+        const string Tag = "[SpireAdvisorCompanion] ";
+        const string Name = "SpireAdvisorCompanion";
         const string Advisor = "SpireAdvisor";
         const int Port = 47802;
         const ulong CheckMs = 120;
@@ -36,7 +36,7 @@ namespace SpireAdvisorCompanionBridge
         static IPEndPoint target;
         static int pid;
         static readonly List<Node> watched = new List<Node>();
-        static string last = null;
+        static string last = null, lastBox = null;
         static ulong lastSent, lastCheck;
         static bool scanned, byeSent;
         static int errors;
@@ -52,7 +52,16 @@ namespace SpireAdvisorCompanionBridge
                 }
                 pid = OS.GetProcessId();
                 udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+                try
+                {
+                    // Windows: a message to a companion that isn't running must not break receiving later
+                    udp.Client.IOControl(-1744830452, new byte[] { 0, 0, 0, 0 }, null);  // SIO_UDP_CONNRESET off
+                }
+                catch (Exception)
+                {
+                }
                 target = new IPEndPoint(IPAddress.Loopback, Port);
+                Box.Send = SendEvent;
                 SceneTree tree = (SceneTree)Engine.GetMainLoop();
                 tree.NodeAdded += OnNodeAdded;
                 tree.ProcessFrame += OnFrame;
@@ -85,44 +94,66 @@ namespace SpireAdvisorCompanionBridge
             return Path.Combine(Path.Combine(Path.GetDirectoryName(OS.GetExecutablePath()), "mods"), Name);
         }
 
-        // companion.cfg (written by install.py): python=<pythonw.exe>, launch=<launch.py>
+        // The Python to run launch.py with (it only needs the standard library; launch.py then picks the Python
+        // for the companion itself): our own environment if one was made, else SpireAdvisor's own.
+        static string FindPython()
+        {
+            string home = System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile);
+            string[] candidates = {
+                Path.Combine(home, ".spire-advisor-companion", "venv", "Scripts", "pythonw.exe"),
+                Path.Combine(home, ".spireadvisor", "venv", "Scripts", "pythonw.exe"),
+                Path.Combine(home, ".spireadvisor", "py311", "pythonw.exe"),
+            };
+            foreach (string c in candidates)
+            {
+                if (File.Exists(c)) return c;
+            }
+            return null;
+        }
+
+        // Start the companion: launch.py from this same folder. On SpireAdvisor's first start its Python is still
+        // being set up, so look for a Python for a while before giving up.
         static void StartCompanion()
         {
-            try
+            string launch = Path.Combine(ModDir(), "launch.py");
+            if (!File.Exists(launch))
             {
-                string cfg = Path.Combine(ModDir(), "companion.cfg");
-                if (!File.Exists(cfg))
-                {
-                    GD.Print(Tag + "no companion.cfg next to the mod; not starting the companion (run install.py).");
-                    return;
-                }
-                string python = null, launch = null;
-                foreach (string line in File.ReadAllLines(cfg))
-                {
-                    int eq = line.IndexOf('=');
-                    if (eq <= 0) continue;
-                    string k = line.Substring(0, eq).Trim(), v = line.Substring(eq + 1).Trim();
-                    if (k == "python") python = v;
-                    else if (k == "launch") launch = v;
-                }
-                if (python == null || launch == null || !File.Exists(python) || !File.Exists(launch))
-                {
-                    GD.PrintErr(Tag + "the companion isn't where companion.cfg says (" + python + ", " + launch +
-                                "); run install.py again.");
-                    return;
-                }
-                // launch.py starts the companion unless it is already running or "start with the game" is off
-                ProcessStartInfo psi = new ProcessStartInfo(python, "-B \"" + launch + "\" --with-game");
-                psi.UseShellExecute = false;
-                psi.CreateNoWindow = true;
-                psi.WorkingDirectory = Path.GetDirectoryName(launch);
-                Process p = Process.Start(psi);
-                GD.Print(Tag + "starting SpireAdvisor Companion (launcher pid " + (p != null ? p.Id : 0) + ")");
+                GD.PrintErr(Tag + "launch.py is missing from " + ModDir() + "; reinstall the folder.");
+                return;
             }
-            catch (Exception e)
+            string game = Path.GetDirectoryName(OS.GetExecutablePath());
+            System.Threading.Thread t = new System.Threading.Thread(() =>
             {
-                GD.PrintErr(Tag + "could not start the companion: " + e.Message);
-            }
+                try
+                {
+                    string python = FindPython();
+                    for (int i = 0; python == null && i < 60 && !byeSent; i++)
+                    {
+                        System.Threading.Thread.Sleep(20000);  // up to 20 minutes
+                        python = FindPython();
+                    }
+                    if (python == null)
+                    {
+                        GD.PrintErr(Tag + "no Python found (SpireAdvisor's or our own); the companion wasn't started.");
+                        return;
+                    }
+                    // launch.py starts the companion unless it is already running or "start with the game" is off
+                    ProcessStartInfo psi = new ProcessStartInfo(python, "-B \"" + launch + "\" --with-game --game-dir \"" +
+                                                                 game + "\"");
+                    psi.UseShellExecute = false;
+                    psi.CreateNoWindow = true;
+                    psi.WorkingDirectory = ModDir();
+                    Process p = Process.Start(psi);
+                    GD.Print(Tag + "starting SpireAdvisor Companion with " + python + " (launcher pid " +
+                             (p != null ? p.Id : 0) + ")");
+                }
+                catch (Exception e)
+                {
+                    GD.PrintErr(Tag + "could not start the companion: " + e.Message);
+                }
+            });
+            t.IsBackground = true;
+            t.Start();
         }
 
         // The game is closing: tell the companion, so one the game started stops right away (it also notices
@@ -150,6 +181,33 @@ namespace SpireAdvisorCompanionBridge
             catch (Exception)
             {
             }
+        }
+
+        // ------------------------------------------------------------------ the box
+        // What the companion sent (the box to draw), read on the game's own thread: no waiting, a few at a time.
+        static void Receive()
+        {
+            for (int k = 0; k < 64 && udp.Available > 0; k++)
+            {
+                try
+                {
+                    IPEndPoint from = null;
+                    byte[] data = udp.Receive(ref from);
+                    if (from != null && from.Port == Port && IPAddress.IsLoopback(from.Address)) Box.OnDatagram(data);
+                }
+                catch (Exception e)
+                {
+                    if (errors++ < 5) GD.PrintErr(Tag + "a message from the companion: " + e.Message);
+                }
+            }
+        }
+
+        // What the player did with the box: {"v":1,"pid":...,<inner>}.
+        static void SendEvent(string inner)
+        {
+            if (udp == null || byeSent) return;
+            byte[] bytes = Encoding.UTF8.GetBytes("{\"v\":1,\"pid\":" + pid + "," + inner + "}");
+            udp.Send(bytes, bytes.Length, target);
         }
 
         // ------------------------------------------------------------------ open screens
@@ -181,6 +239,8 @@ namespace SpireAdvisorCompanionBridge
             try
             {
                 if (byeSent) return;
+                Receive();
+                Box.Frame();
                 ulong now = Time.GetTicksMsec();
                 if (now - lastCheck < CheckMs) return;
                 lastCheck = now;
@@ -202,7 +262,9 @@ namespace SpireAdvisorCompanionBridge
                 }
                 open.Sort(StringComparer.Ordinal);
                 string state = string.Join(",", open.ToArray());
-                if (state == last && now - lastSent < HeartbeatMs) return;
+                string box = Box.State();
+                if (state == last && box == lastBox && now - lastSent < HeartbeatMs) return;
+                lastBox = box;
                 if (state != last) GD.Print(Tag + "open screens: " + (state.Length > 0 ? state : "-"));
                 last = state;
                 lastSent = now;
@@ -213,7 +275,7 @@ namespace SpireAdvisorCompanionBridge
                     if (i > 0) sb.Append(',');
                     sb.Append('"').Append(open[i]).Append('"');
                 }
-                sb.Append("]}");
+                sb.Append("],\"box\":").Append(box).Append('}');
                 byte[] bytes = Encoding.UTF8.GetBytes(sb.ToString());
                 udp.Send(bytes, bytes.Length, target);
             }

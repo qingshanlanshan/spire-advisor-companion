@@ -11,12 +11,14 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-INSTALLED = Path.home() / ".spire-whatif" / "app"  # install.py's copy (the bookmark runs that one)
 sys.path.insert(0, str(ROOT))
+from companion import paths as _paths  # noqa: E402
+
 
 
 def recording_files() -> list[Path]:
-    dirs = {d.resolve() for d in (ROOT / "recordings", INSTALLED / "recordings") if d.is_dir()}
+    dirs = {d.resolve() for d in (ROOT / "recordings", _paths.recordings_dir(), _paths.home_dir() / "app" / "recordings")
+            if d.is_dir()}
     return sorted((p for d in dirs for p in d.glob("*.sarec")), key=lambda p: p.name)
 
 

@@ -240,16 +240,16 @@ def test_hot_reload_loads_fresh_modules(link):
 
 
 # ---------------------------------------------------------------------- launcher (no windows, no GPU)
-def test_launcher_and_shortcut(monkeypatch, capsys):
-    import install
+def test_launcher(monkeypatch, capsys):
     import launch
 
     monkeypatch.setattr(launch, "_settings", lambda: {"web_port": 1})  # nothing listens on port 1
+    monkeypatch.setattr(launch, "pick_python", lambda wait=False: (Path(sys.executable), []))
     assert launch.main(["spirewhatif://open/", "--no-browser", "--dry-run"]) == 0
     out = capsys.readouterr().out
-    assert "would start:" in out and "-m companion --no-browser" in out and "spirewhatif" not in out
-    args = install.shortcut_args()
-    assert args.startswith("-B ") and args.endswith('launch.py"')
+    # started through runpy: SpireAdvisor's portable Python ignores the script's folder and PYTHONPATH
+    assert "would start:" in out and "runpy.run_module('companion'" in out and "--no-browser" in out
+    assert "spirewhatif" not in out
 
 
 def test_page_status_words():

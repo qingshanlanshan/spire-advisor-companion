@@ -1,32 +1,47 @@
-"""Install the companion with a desktop shortcut that starts it and opens its page.
+r"""Put the drop-in folder together: into the game's mods (to play from this checkout), or as a release zip.
 
-Copies the program to ``%USERPROFILE%\\.spire-whatif\\app`` (your settings and recordings there are
-kept) and puts "SpireAdvisor Companion" on the desktop; it runs ``launch.py`` with the companion's own
-Python. It also builds our small bridge mod (it starts the companion with the game, only when SpireAdvisor
-is loaded) and puts it in its own folder, ``<game>\\mods\\SpireAdvisorCompanionBridge``
-(it tells the companion when the deck view or the map is open). SpireAdvisor's folder is never touched.
+The drop-in folder, ``<game>\mods\SpireAdvisorCompanion``, is all a player needs: the bridge mod
+(SpireAdvisorCompanion.dll and .json; the game loads it right after SpireAdvisor, and not at all without it) and
+the companion's code. When the game starts, the bridge runs launch.py, which runs the companion with
+SpireAdvisor's own Python (read-only), or with our own if setup-python.cmd made one. Nothing is written to the
+folder while playing: settings, logs and caches go to ``%LOCALAPPDATA%\SpireAdvisorCompanion``.
+SpireAdvisor's folder is never touched.
 
-    python install.py              install, or update after the code changed
-    python install.py --uninstall  remove the shortcut and the bridge mod (the app folder stays)
+    python install.py                      build the folder into the game's mods (close the game first)
+    python install.py --zip dist           make dist\SpireAdvisorCompanion-<version>.zip, to unzip into mods
+    python install.py --game-dir "D:\Games\Slay the Spire 2"   when the game isn't found by itself
+    python install.py --uninstall          take the folder out of the game's mods
+
+The game is looked for in every Steam library (any drive); ``--game-dir`` is remembered for later runs. Needs
+only the standard library, and the game installed (the bridge is compiled against the game's own files).
 """
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
+import zipfile
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parent
-HOME = Path.home() / ".spire-whatif"
-APP = HOME / "app"
-VENV_PYW = HOME / "venv" / "Scripts" / "pythonw.exe"
-DIRS = ("companion", "whatif", "bridge")
-FILES = ("launch.py", "install.py", "README.md", "requirements.txt", "Start SpireAdvisor + Companion.cmd")
+sys.path.insert(0, str(SRC))
+from companion import paths  # noqa: E402 - standard library only
+
+sys.path.pop(0)
+HOME = Path.home() / paths.HOME_NAME
+OLD_HOME = Path.home() / paths.OLD_HOME_NAME  # before the rename
+NAME = paths.MOD_NAME
+DIRS = ("companion", "whatif")
+FILES = ("launch.py", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "requirements.txt", "setup-python.cmd",
+         "setup-python.ps1", "uninstall.cmd", "Start SpireAdvisor + Companion.cmd")
 SKIP = {"__pycache__", ".pytest_cache", "build"}
-SHORTCUT_NAME = "SpireAdvisor Companion.lnk"
-OLD_SHORTCUTS = ("SpireAdvisor What-If.lnk",)  # the name before the rename
+SHORTCUT_NAME = "SpireAdvisor Companion.lnk"  # earlier versions' desktop shortcut (the overlay opens the page now)
+OLD_SHORTCUTS = (SHORTCUT_NAME, "SpireAdvisor What-If.lnk")
 OLD_LINK_KEY = r"Software\Classes\spirewhatif"  # an earlier version's link; Chrome would not pass it on
 
 _SHORTCUT_PS = r"""
@@ -61,38 +76,21 @@ def _sync_dir(src: Path, dst: Path) -> int:
     return n
 
 
-def copy_app() -> int:
-    APP.mkdir(parents=True, exist_ok=True)
-    n = sum(_sync_dir(SRC / d, APP / d) for d in DIRS)
-    for f in FILES:
-        s, d = SRC / f, APP / f
-        if s.is_file() and (not d.is_file() or d.read_bytes() != s.read_bytes()):
-            shutil.copy2(s, d)
-            n += 1
-    if not (APP / "settings.local.json").is_file() and (SRC / "settings.local.json").is_file():
-        shutil.copy2(SRC / "settings.local.json", APP / "settings.local.json")
-    return n
-
-
-def shortcut_args() -> str:
-    return f'-B "{APP / "launch.py"}"'
-
-
-def shortcut(pyw: Path | None, remove: bool = False, name: str = SHORTCUT_NAME) -> str:
-    """Create (or remove) the desktop shortcut; returns its path ("" if there was nothing to remove)."""
-    env = dict(os.environ, SW_NAME=name, SW_REMOVE="1" if remove else "", SW_TARGET=str(pyw or ""),
-               SW_ARGS=shortcut_args(), SW_DIR=str(APP), SW_ICON=f"{APP / 'companion' / 'icon.ico'},0")
+def shortcut(pyw: Path | None, remove: bool = True, name: str = SHORTCUT_NAME) -> str:
+    """Remove a desktop shortcut of an earlier version; returns its path ("" if there was none)."""
+    env = dict(os.environ, SW_NAME=name, SW_REMOVE="1")
     out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", _SHORTCUT_PS], env=env,
                          capture_output=True, text=True, timeout=60,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    if out.returncode != 0:
-        raise RuntimeError(out.stderr.strip() or "could not write the shortcut")
-    return out.stdout.strip()
+    return out.stdout.strip() if out.returncode == 0 else ""
 
 
 def remove_old_link() -> bool:
     """Remove the ``spirewhatif://`` link an earlier version registered."""
-    import winreg
+    try:
+        import winreg
+    except ImportError:
+        return False
 
     def delete(path: str) -> None:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_ALL_ACCESS) as k:
@@ -111,55 +109,164 @@ def remove_old_link() -> bool:
         return False
 
 
-def bridge_mod(remove: bool = False, pyw: Path | None = None) -> str:
-    """Build and install the bridge mod (or remove it); returns what happened, in a line."""
+def _inside(p: Path | str, folder: Path) -> bool:
+    try:
+        Path(p).resolve().relative_to(folder.resolve())
+        return True
+    except (ValueError, OSError):
+        return False
+
+
+def move_old_home() -> str:
+    """Move our folder of before the rename (``.spire-whatif``: our own Python environment, if one was made) to
+    the new name; returns what happened, or raises SystemExit with what to do when it can't be moved yet."""
+    if HOME.exists() or not OLD_HOME.is_dir():
+        return ""
+    if _inside(sys.prefix, OLD_HOME):
+        base = getattr(sys, "_base_executable", "") or "py"
+        raise SystemExit(f"{OLD_HOME} has to be renamed to {HOME}, and this Python runs from inside it.\n"
+                         f"Close the game, then run install.py with another Python, e.g.:\n"
+                         f'  & "{base}" "{Path(__file__).resolve()}"')
+    for _ in range(10):
+        try:
+            os.rename(OLD_HOME, HOME)
+            return f"Moved {OLD_HOME} to {HOME}."
+        except OSError:
+            time.sleep(0.5)
+    raise SystemExit(f"Could not rename {OLD_HOME} to {HOME}: something in it is in use (the companion runs from\n"
+                     f"there while the game is open). Close the game, then run install.py again.")
+
+
+def _bridge():
     sys.path.insert(0, str(SRC / "bridge"))
     try:
         import build as bridge_build  # bridge/build.py
     finally:
         sys.path.pop(0)
-    game = bridge_build.game_dir()
-    if game is None:
-        return "Slay the Spire 2 was not found, so the bridge mod wasn't installed (see bridge/build.py)."
-    if remove:
-        return ("Removed the bridge mod: " if bridge_build.uninstall(game) else "No bridge mod to remove: ") + \
-            str(bridge_build.mod_folder(game))
-    try:
-        dest = bridge_build.install(game, pyw, APP / "launch.py" if pyw is not None else None)
-        return f"Bridge mod: {dest} (restart the game once to load it; it starts the companion with the game)"
-    except Exception as e:  # noqa: BLE001 - the overlay still works without it
-        return f"The bridge mod could not be installed ({e}); the deck check won't open with the deck view."
+    return bridge_build
+
+
+def version() -> str:
+    return str(json.loads((SRC / "bridge" / f"{NAME}.json").read_text(encoding="utf-8"))["version"])
+
+
+def assemble(dest: Path, game: Path) -> int:
+    """Make ``dest`` the drop-in folder (code, scripts, the bridge built against ``game``); returns the number
+    of files written. A dll the running game has loaded can't be replaced: close the game first."""
+    dest.mkdir(parents=True, exist_ok=True)
+    want = set(DIRS) | set(FILES) | {f"{NAME}.dll", f"{NAME}.json"}
+    for p in dest.iterdir():
+        if p.name not in want and p.name not in SKIP:
+            shutil.rmtree(p) if p.is_dir() else p.unlink()
+    n = sum(_sync_dir(SRC / d, dest / d) for d in DIRS)
+    for f in FILES:
+        s, d = SRC / f, dest / f
+        if not s.is_file():
+            raise FileNotFoundError(s)
+        if not d.is_file() or d.read_bytes() != s.read_bytes():
+            shutil.copy2(s, d)
+            n += 1
+    b = _bridge()
+    dll = dest / f"{NAME}.dll"
+    if not b.up_to_date(dll):
+        with tempfile.TemporaryDirectory() as tmp:
+            built = b.build(game, Path(tmp))
+            try:
+                shutil.copy2(built, dll)
+            except PermissionError as e:
+                raise SystemExit("The game has the bridge loaded; close the game and run install.py again.") from e
+        n += 1
+    man = SRC / "bridge" / f"{NAME}.json"
+    if not (dest / man.name).is_file() or (dest / man.name).read_bytes() != man.read_bytes():
+        shutil.copy2(man, dest / man.name)
+        n += 1
+    return n
+
+
+def make_zip(out_dir: Path, game: Path) -> Path:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / f"{NAME}-{version()}.zip"
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp) / NAME
+        assemble(folder, game)
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+            for f in sorted(folder.rglob("*")):
+                if f.is_file():
+                    z.write(f, f.relative_to(tmp).as_posix())
+    return out
+
+
+def remove_old_parts(game: Path | None) -> list[str]:
+    """Take out what earlier versions installed: the bridge's own folder, the desktop shortcut, the link."""
+    done = []
+    if game is not None:
+        old = game / "mods" / paths.OLD_BRIDGE_NAME
+        if old.is_dir():
+            try:
+                shutil.rmtree(old)
+                done.append(f"Removed the old bridge folder {old}.")
+            except PermissionError as e:
+                raise SystemExit(f"The game has the old bridge loaded ({old}); close the game and run install.py "
+                                 "again.") from e
+    for name in OLD_SHORTCUTS:
+        if shortcut(None, remove=True, name=name):
+            done.append(f"Removed the desktop shortcut {name[:-4]!r} (the overlay's settings open the page now).")
+    if remove_old_link():
+        done.append("Removed the old spirewhatif:// link.")
+    return done
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--uninstall", action="store_true", help="remove the desktop shortcut")
+    ap.add_argument("--zip", type=Path, metavar="DIR", help="make a release zip in DIR instead of installing")
+    ap.add_argument("--game-dir", help="the game's folder (the one with SlayTheSpire2.exe), if it isn't found")
+    ap.add_argument("--uninstall", action="store_true", help="take the folder out of the game's mods")
     args = ap.parse_args(argv)
-    if args.uninstall:
-        print("Removed the desktop shortcut." if shortcut(None, remove=True) else "There was no desktop shortcut.")
-        for old in OLD_SHORTCUTS:
-            shortcut(None, remove=True, name=old)
-        remove_old_link()
-        print(bridge_mod(remove=True))
-        print(f"The app folder stays: {APP}")
-        return 0
-    pyw = VENV_PYW if VENV_PYW.is_file() else Path(sys.executable).with_name("pythonw.exe")
-    if not pyw.is_file():
-        print(f"pythonw.exe not found (looked for {VENV_PYW}); see README.md, Setup.")
+    if args.game_dir:
+        if not paths.is_game_dir(args.game_dir):
+            print(f"{args.game_dir} has no {paths.GAME_EXE}; give the folder the game is installed in.")
+            return 1
+        paths.remember_game_dir(Path(args.game_dir))
+    game = paths.game_dir()
+    if game is None:
+        print("Slay the Spire 2 was not found in any Steam library. Run install.py again with the game's folder\n"
+              '(the one with SlayTheSpire2.exe):  install.py --game-dir "D:\\Games\\Slay the Spire 2"')
         return 1
-    if SRC == APP:
-        print("Already running from the installed copy; nothing to copy.")
-    else:
-        print(f"Copied {copy_app()} changed files to {APP}")
-    if remove_old_link():
-        print("Removed the old spirewhatif:// link.")
-    for old in OLD_SHORTCUTS:
-        if shortcut(None, remove=True, name=old):
-            print(f"Removed the old desktop shortcut {old[:-4]!r}.")
-    print(bridge_mod(pyw=pyw))
-    print(f"Desktop shortcut: {shortcut(pyw)}")
-    print(f'  runs: "{pyw}" {shortcut_args()}')
-    print("Changes to companion/ take effect when the companion next starts; whatif/ changes on the next screen.")
+    if args.uninstall:
+        dest = game / "mods" / NAME
+        if dest.is_dir():
+            try:
+                shutil.rmtree(dest)
+            except PermissionError:
+                print(f"The game has {dest} loaded; close the game and run this again.")
+                return 1
+            print(f"Removed {dest}.")
+        else:
+            print(f"{dest} wasn't there.")
+        for line in remove_old_parts(game):
+            print(line)
+        print(f"Settings and logs stay in {paths.companion_data_dir()}; our own Python environment, if one was "
+              f"made, in {HOME}. Delete them to remove everything.")
+        return 0
+    if args.zip:
+        print(f"Made {make_zip(args.zip, game)}: unzip it into the game's mods folder.")
+        return 0
+    if paths.remembered_game_dir() is None:
+        paths.remember_game_dir(game)
+    moved = move_old_home()
+    if moved:
+        print(moved)
+    dest = game / "mods" / NAME
+    print(f"Wrote {assemble(dest, game)} changed files to {dest}")
+    for line in remove_old_parts(game):
+        print(line)
+    if (HOME / "app").is_dir():
+        print(f"{HOME / 'app'} is no longer used (its settings are carried over the next time the companion "
+              "starts); you can delete it after that.")
+    own = paths.own_python()
+    print(f"The companion will run with {own} (our own environment)" if own else
+          "The companion will run with SpireAdvisor's own Python.")
+    print("Restart the game to load the new folder.")
     return 0
 
 

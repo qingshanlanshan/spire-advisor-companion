@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import subprocess
 import sys
 import threading
@@ -24,6 +25,7 @@ from .auto import Auto
 from .bridge import Bridge
 from .modserver import ModServer
 from .proxy import Proxy
+from .gamebox import GameBox
 from .overlay import Overlay, blocks
 from .gamelog import GameLog, move_old_runs
 from .recorder import Exchange, Recorder
@@ -85,6 +87,7 @@ class App:
         self.bridge: Bridge | None = None
         self.auto: Auto | None = None
         self.overlay: Overlay | None = None
+        self.gamebox: GameBox | None = None
         self.gamelog: GameLog | None = None
         try:
             from whatif.modlink import ModLink
@@ -230,13 +233,16 @@ class App:
         return out
 
     def _overlay_status(self) -> dict:
-        b, o, a = self.bridge, self.overlay, self.auto
+        b, o, a, g = self.bridge, self.overlay, self.auto, self.gamebox
         return {
             "bridge": bool(b is not None and b.alive),
             "bridge_ever": bool(b is not None and b.messages > 0),
             "screens": sorted(b.open_screens()) if b is not None else [],
-            "shown": bool(o is not None and o.shown),
-            "error": (o.error if o is not None else "") or "",
+            "shown": bool((o is not None and o.shown) or (g is not None and g.active)),
+            "in_game": bool(g is not None and g.active),
+            # the window's problem matters only when the mod doesn't draw the box
+            "error": ("" if g is not None and g.active else
+                      "; ".join(x for x in ((g.error if g is not None else ""), (o.error if o is not None else "")) if x)),
             "busy": (a.busy[0] if (a is not None and a.busy) else ""),
         }
 
@@ -434,13 +440,14 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="SpireAdvisor Companion")
     ap.add_argument("--no-game", action="store_true", help=argparse.SUPPRESS)  # retired: the game is never opened
     ap.add_argument("--no-browser", action="store_true", help="don't open the page")
+    ap.add_argument("--game-dir", help="the game's folder (the bridge mod passes it when the game starts us)")
     ap.add_argument("--with-game", action="store_true",
                     help="started by the game's bridge mod: don't open the page, and stop when the game closes")
     ap.add_argument("--listen", type=int, help="port the mod connects to (default 47800)")
     ap.add_argument("--upstream", type=int, help="port for the mod's own server (default 47810)")
     ap.add_argument("--web", type=int, help="page port (default 47801)")
     ap.add_argument("--bridge", type=int, help="UDP port the bridge mod reports to (default 47802)")
-    ap.add_argument("--no-overlay", action="store_true", help="don't draw the overlay window (the page still shows it)")
+    ap.add_argument("--no-overlay", action="store_true", help="don't draw the box over the game (the page still shows it)")
     ap.add_argument("--record", action="store_true",
                     help="also save all traffic, uncompressed, to recordings/ (for development)")
     ap.add_argument("--stop-after-idle", type=float, metavar="MIN",
@@ -449,6 +456,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.with_game:
         args.no_browser = True
+    if args.game_dir and paths.is_game_dir(args.game_dir):
+        os.environ[paths.GAME_DIR_ENV] = args.game_dir  # wherever the game is installed
 
     logf = _setup_logging()
     settings = Settings()
@@ -479,7 +488,7 @@ def main(argv: list[str] | None = None) -> int:
 
     recorder = Recorder()
     if args.record:
-        recorder.set_recording(True, paths.project_dir() / "recordings")
+        recorder.set_recording(True, paths.recordings_dir())
         say(f"Recording traffic to {recorder.file_path}")
     data_dir = paths.companion_data_dir()
     if move_old_runs(data_dir):
@@ -503,9 +512,12 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as e:
         say(f"Can't hear the bridge mod (udp port {bridge.port}: {e}); the deck check won't open with the deck view.")
     app.auto.start()
+    app.gamebox = GameBox(app)
     app.overlay = Overlay(app)
     if not args.no_overlay:
-        app.overlay.start()
+        bridge.on_event, bridge.on_heartbeat = app.gamebox.on_event, app.gamebox.on_heartbeat
+        app.gamebox.start()  # drawn in the game by our mod
+        app.overlay.start()  # the window, when the mod can't
     web = WebServer(web_port, {
         "/api/state": app.api_state,
         "/api/settings": app.api_settings_get,
@@ -612,13 +624,15 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         if app.overlay is not None:
             app.overlay.stop()
+        if app.gamebox is not None:
+            app.gamebox.stop()
         bridge.stop()
         if proxy is not None:
             proxy.stop()
         web.stop()
         if modserver is not None:
             modserver.stop()
-        recorder.set_recording(False, paths.project_dir() / "recordings")
+        recorder.set_recording(False, paths.recordings_dir())
         gamelog.close()
     return 0
 

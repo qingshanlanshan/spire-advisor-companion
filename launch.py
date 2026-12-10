@@ -1,13 +1,18 @@
-r"""Open the companion's page, starting the companion first if it isn't running.
+r"""Start the companion (and open its page, unless the game started it).
 
-The desktop shortcut (made by install.py) runs this with pythonw, so nothing pops up but the page.
+The bridge mod (SpireAdvisorCompanion.dll, in this same folder in the game's mods) runs this with any Python it
+finds when the game starts. This script then picks the Python to run the companion with: our own environment
+if one was made (setup-python.cmd), else SpireAdvisor's own, read-only (we install nothing into it), checked to
+import PyTorch and numpy first. It only needs the standard library itself.
+
 The companion runs without a window; see README.md for when it stops. Its console output goes to
-``%LOCALAPPDATA%\SpireWhatIf\console.log``, and this script notes each start in ``launch.log`` there.
+``%LOCALAPPDATA%\SpireAdvisorCompanion\console.log``, and this script notes each start in ``launch.log`` there.
 
-    pythonw launch.py [--dry-run] [other companion options]
+    python launch.py [--dry-run] [other companion options]
 
-The bridge mod runs it with ``--with-game`` when the game starts: then it opens nothing, leaves a companion
-that is already running alone.
+The bridge mod runs it with ``--with-game --game-dir <the game's folder>`` when the game starts: then it opens
+nothing, leaves a companion that is already running alone, and first moves the logs folder of before the
+rename (``SpireWhatIf``) to its new name.
 """
 from __future__ import annotations
 
@@ -23,11 +28,27 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 LOG_LIMIT = 1_000_000  # bytes; console.log starts over when larger
+MIN_TORCH = (2, 15)
+WAIT_S = 20 * 60  # on SpireAdvisor's first start its Python is still being set up: wait this long for it
+# start the companion from this folder: SpireAdvisor's embedded Python ignores the script's folder and PYTHONPATH
+BOOT = "import sys, runpy; sys.path.insert(0, {here!r}); runpy.run_module('companion', run_name='__main__', alter_sys=True)"
+CHECK = ("import sys, torch, numpy; v = tuple(int(x) for x in torch.__version__.split('+')[0].split('.')[:2]); "
+         "print(torch.__version__); raise SystemExit(0 if sys.version_info >= (3, 10) and v >= {mt!r} else 3)")
+
+
+def _paths():
+    sys.path.insert(0, str(HERE))
+    try:
+        from companion import paths  # standard library only
+    finally:
+        sys.path.pop(0)
+    return paths
 
 
 def _settings() -> dict:
     try:
-        d = json.loads((HERE / "settings.local.json").read_text(encoding="utf-8"))
+        f = _paths().companion_data_dir() / "settings.local.json"
+        d = json.loads(f.read_text(encoding="utf-8"))
         return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -42,9 +63,56 @@ def _port_open(port: int) -> bool:
 
 
 def _data_dir() -> Path:
-    d = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "SpireWhatIf"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    return _paths().companion_data_dir()
+
+
+def _move_old_data() -> None:
+    if _paths().move_old_data():
+        note("moved the logs folder to its new name")
+
+
+def usable(py: Path) -> str:
+    """"" if ``py`` can run the companion (PyTorch and numpy import, new enough), else why not."""
+    try:
+        r = subprocess.run([str(py), "-c", CHECK.format(mt=MIN_TORCH)], capture_output=True, text=True, timeout=180,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"{py} didn't run ({e})"
+    if r.returncode == 0:
+        return ""
+    if r.returncode == 3:
+        return f"{py} has PyTorch {r.stdout.strip()}; {'.'.join(map(str, MIN_TORCH))} or newer is needed"
+    return f"{py} can't import PyTorch and numpy ({(r.stderr.strip().splitlines() or ['?'])[-1]})"
+
+
+def pick_python(wait: bool = False) -> tuple[Path | None, list[str]]:
+    """The Python to run the companion with, and why the others weren't (``wait``: give SpireAdvisor's first
+    start time to set up its Python)."""
+    paths = _paths()
+    end = time.time() + (WAIT_S if wait else 0)
+    while True:
+        why = []
+        for py in paths.python_choices():
+            bad = usable(py)
+            if not bad:
+                return py, why
+            why.append(bad)
+        if not paths.python_choices():
+            why.append("no Python found: neither our own environment nor SpireAdvisor's (start the game once "
+                       "with SpireAdvisor so it sets up its Python)")
+        if time.time() >= end:
+            return None, why
+        time.sleep(20)
+
+
+def _tell(msg: str) -> None:
+    """A message box: the companion runs without a window, so this is the only way to say it can't start."""
+    try:
+        import ctypes
+
+        ctypes.windll.user32.MessageBoxW(0, msg, "SpireAdvisor Companion", 0x30 | 0x10000)  # warning, foreground
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def note(msg: str) -> None:
@@ -56,10 +124,9 @@ def note(msg: str) -> None:
         pass
 
 
-def companion_command(extra: list[str]) -> list[str]:
-    exe = Path(sys.executable)
-    pyw = exe.with_name("pythonw.exe")
-    return [str(pyw if pyw.is_file() else exe), "-B", "-m", "companion", *extra]
+def companion_command(extra: list[str], py: Path | None = None) -> list[str]:
+    py = py or Path(sys.executable)
+    return [str(_paths().windowless(py)), "-B", "-c", BOOT.format(here=str(HERE)), *extra]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -72,9 +139,11 @@ def main(argv: list[str] | None = None) -> int:
 
 def _main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    if "--dry-run" not in args:
-        note(f"started with {args}")
     dry = "--dry-run" in args
+    if not dry and "--with-game" in args:
+        _move_old_data()  # before anything opens a file in it
+    if not dry:
+        note(f"started with {args}")
     # the link itself ("spirewhatif://open/") carries no options; anything else goes to the companion
     extra = [a for a in args if a != "--dry-run" and not a.lower().startswith("spirewhatif:")]
     port = int(_settings().get("web_port", 47801))
@@ -94,7 +163,19 @@ def _main(argv: list[str] | None = None) -> int:
         else:
             note(f"companion already running; opening {url}: {webbrowser.open(url)}")
         return 0
-    cmd = companion_command(extra)
+    py, why = pick_python(wait=with_game and not dry)
+    for line in why:
+        note(f"not using: {line}")
+    if py is None:
+        msg = ("SpireAdvisor Companion can't start: " + "; ".join(why) + ".\n\nRun setup-python.cmd in "
+               f"{HERE} to give it its own Python (see README.md).")
+        if dry:
+            print(msg)
+            return 1
+        note(msg)
+        _tell(msg)
+        return 1
+    cmd = companion_command(extra, py)
     if dry:
         print("would start:", subprocess.list2cmdline(cmd), "in", HERE)
         return 0

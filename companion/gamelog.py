@@ -1,7 +1,7 @@
 """Game logs: every screen the mod asked about, one file per game, always on.
 
 One gzip-compressed ``.sarec.gz`` file per game id (and per start of the companion) in
-``%LOCALAPPDATA%\\SpireWhatIf\\logs``: the same records as a recording (``companion.recorder``), only the
+``%LOCALAPPDATA%\\SpireAdvisorCompanion\\logs``: the same records as a recording (``companion.recorder``), only the
 ``infer`` exchanges the mod answered (about 1 MB for a whole run). The newest ``keep`` files are kept (the
 "Game logs to keep" setting); older ones are deleted. Nothing is sent anywhere. They are for looking into a
 problem afterwards (``python -m whatif.inspect <file>``) and for the tests.

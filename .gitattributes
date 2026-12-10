@@ -1,3 +1,4 @@
 # Windows batch files need CRLF line endings, whatever the local git settings.
 *.cmd text eol=crlf
 *.ico binary
+*.ps1 text eol=crlf

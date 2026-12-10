@@ -405,12 +405,15 @@ def test_bridge_mod_builds(tmp_path):
         import build
     finally:
         sys.path.pop(0)
+    # the bridge, the box it draws in the game and its JSON reader, all in the one dll
+    assert {f.name for f in build.sources()} >= {"SpireAdvisorCompanion.cs", "Box.cs", "MiniJson.cs"}
     game = build.game_dir()
     if game is None or build.csc_path() is None:
         pytest.skip("game or compiler not found")
     dll = build.build(game, tmp_path)
+    assert b"SACB" in dll.read_bytes().replace(b"\x00", b"")  # the box's messages are understood
     assert dll.is_file() and dll.stat().st_size > 2000
-    manifest = json.loads((root / "bridge" / "SpireAdvisorCompanionBridge.json").read_text(encoding="utf-8"))
+    manifest = json.loads((root / "bridge" / "SpireAdvisorCompanion.json").read_text(encoding="utf-8"))
     assert manifest["id"] == dll.stem and manifest["has_dll"] and not manifest["affects_gameplay"]
     # only with SpireAdvisor: the game loads it after SpireAdvisor, and not at all without it
     assert [d["id"] for d in manifest["dependencies"]] == ["SpireAdvisor"]
@@ -662,7 +665,9 @@ def test_upgrades_and_relic_choices(link, engine, run_exchanges):
                 assert len(labs) == len(set(labs))  # copies of a card are one choice
                 top = res["rows"][0]
                 assert res["pick_row"] == top["row"] and top["label"].startswith(w(lang, "upg_label", ""))
-                assert top["reasons"][0].startswith(w(lang, "upg_change", "")[:3])
+                # what the upgrade changes, or (an upgrade the catalog has no numbers for) to see the card
+                assert top["reasons"][0].startswith(w(lang, "upg_change", "")[:3]) or \
+                    top["reasons"][0] == w(lang, "upg_other"), (top["label"], top["reasons"])
                 assert all("{" not in x and "%" not in x for r in res["rows"] for x in r["reasons"])
                 assert 0 < res["now"]["pwin"] < 1 and res["now"]["floors"] >= 0
                 assert sum(r["pwin"] is not None for r in res["rows"]) >= 2  # the deck after each upgrade

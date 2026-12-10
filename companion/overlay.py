@@ -6,6 +6,9 @@ leaves the game in front. Drag it anywhere (the place is kept, as a share of the
 its top to put it back. Its header (always there, even with nothing else to show) has the companion's name,
 version and state, and ⚙: the settings, in the box; ⚙ again goes back. It shows only while the game window
 is in front.
+
+Our mod normally draws the same box inside the game (``gamebox.py``, ``bridge/Box.cs``); the window here only
+draws it when the mod can't (an older mod, or its box failed), and needs a Python with Tk.
 """
 from __future__ import annotations
 
@@ -405,6 +408,30 @@ def status_line(b: dict[str, Any], lang: str) -> tuple[str, bool]:
     return " · ".join(parts), warn
 
 
+def bar_text(d: float, unit: str, lang: str) -> str:
+    """The number next to a bar."""
+    from whatif.i18n import w
+
+    return w(lang, "ov_hp", f"{abs(d):.0f}") if unit == "hp" else w(lang, "ov_points", _signed(d))
+
+
+def box_view(app: Any, settings_open: bool) -> tuple[str, list[dict[str, Any]], tuple]:
+    """What the box shows now: its view ("panel", "settings" or "idle": just the header), its blocks (the
+    header first), and a key that changes when a new panel comes up (it then starts at the top)."""
+    s = app.settings
+    auto = getattr(app, "auto", None)
+    panel = auto.panel() if auto is not None else None
+    lang = str(s.get("language") or "en")
+    if settings_open:
+        view, body = "settings", settings_blocks(s, lang)
+    elif panel:
+        view, body = "panel", blocks(panel, s)
+    else:  # nothing to show: just the header, so the box is always there to find
+        view, body = "idle", []
+    key = (view, (panel or {}).get("kind"), (panel or {}).get("seq")) if view == "panel" else (view,)
+    return view, [header_block(app, lang, settings_open)] + body, key
+
+
 def header_block(app: Any, lang: str, settings_open: bool) -> dict[str, Any]:
     from . import __version__
 
@@ -562,6 +589,12 @@ class Overlay:
             self._give_back()
             self.root.after(200, self._tick)
             self.root.mainloop()
+        except ImportError as e:
+            if "tkinter" not in str(e):
+                raise
+            self.error = ("This Python has no Tk (SpireAdvisor's own Python leaves it out), so the overlay window "
+                          "can't be drawn; our mod draws the box in the game instead.")
+            log.warning("no overlay: %s", e)
         except Exception as e:  # noqa: BLE001
             self.error = f"{type(e).__name__}: {e}"
             log.exception("overlay stopped")
@@ -734,12 +767,14 @@ class Overlay:
 
     def _update(self) -> None:
         s = self.app.settings
-        auto = getattr(self.app, "auto", None)
         if self._dragging:  # leave the box where the pointer has it until it is dropped
             if mouse_down():
                 return
             self._end_drag()
-        panel = auto.panel() if auto is not None else None
+        gb = getattr(self.app, "gamebox", None)
+        if gb is not None and gb.active:  # our mod draws the box in the game itself
+            self._hide()
+            return
         hwnd = self._game_window()
         rect = client_rect(hwnd) if hwnd else None
         if rect is None or user32.IsIconic(hwnd) or not game_in_front(hwnd):
@@ -750,15 +785,8 @@ class Overlay:
         scale = float(s.get("overlay_scale") or 1.0)
         width = int(min(max(0.25 * gw, 320), 600) * scale)
         lang = str(s.get("language") or "en")
-        if self._settings_open:
-            view, body = "settings", settings_blocks(s, lang)
-        elif panel:
-            view, body = "panel", blocks(panel, s)
-        else:  # nothing to show: just the header, so the box is always there to find
-            view, body = "idle", []
-        bl = [header_block(self.app, lang, self._settings_open)] + body
+        view, bl, key = box_view(self.app, self._settings_open)
         sig = json.dumps([view, bl, width, gh, scale, lang], ensure_ascii=False, default=str)
-        key = (view, (panel or {}).get("kind"), (panel or {}).get("seq")) if view == "panel" else (view,)
         if sig != self._sig:
             self._render(bl, width, gh, scale)
             self._sig, self._view = sig, view
@@ -947,8 +975,6 @@ class Overlay:
              one_sided: bool = False, lang: str = "en", side: str = "right") -> None:
         """A bar for a number: from the middle, green to the right for gains and red to the left for losses
         (``one_sided``: from the left edge, for HP lost); then the number."""
-        from whatif.i18n import w
-
         tk = self.tk
         bw, bh = int(inner * 0.3), max(8, int(px * 0.7))
         box = tk.Frame(parent, bg=BG)
@@ -968,7 +994,7 @@ class Overlay:
                 cv.create_rectangle(mid, 0, mid + n, bh, fill=color, outline="") if d > 0 else \
                     cv.create_rectangle(mid - n, 0, mid, bh, fill=color, outline="")
             cv.create_line(mid, 0, mid, bh, fill=MUTED)
-        text = w(lang, "ov_hp", f"{abs(d):.0f}") if unit == "hp" else w(lang, "ov_points", _signed(d))
+        text = bar_text(d, unit, lang)
         tk.Label(box, text=text, font=f_small, fg=color if round(d, 1) else MUTED, bg=BG,
                  width=max(7, len(text))).pack(side="left", padx=(int(px * 0.4), int(px * 0.3)))
 

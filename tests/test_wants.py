@@ -135,7 +135,8 @@ def _starter_words(link, f, lang):
     from whatif.factors import starters
     from whatif.frame_edit import EditableFrame
 
-    cards, relics = starters(EditableFrame.from_frame(link, f))
+    e = EditableFrame.from_frame(link, f)
+    cards, relics = starters(e)
     out = set()
     for c in cards:
         nm = names.card(link, c, 0, lang)
@@ -144,6 +145,29 @@ def _starter_words(link, f, lang):
         nm = names.title(link, "relic", r, lang)
         out |= {f"your {nm}", f"你的{nm}"}
     return out
+
+
+def _other_names(link, f, lang):
+    """Names of the held relics and deck cards that aren't starters, longest first (a reason about "your
+    Strike Dummy" isn't one about "your Strike")."""
+    from whatif import names, states
+    from whatif.factors import starters
+    from whatif.frame_edit import EditableFrame
+
+    e = EditableFrame.from_frame(link, f)
+    cards, relics = starters(e)
+    S = link.S
+    out = set()
+    for x in e.tab(S.Table.RELICS):
+        rid = int(x[int(S.RelicCol.RELIC_ID)])
+        if int(x[int(S.RelicCol.ZONE)]) == states.OWNED and rid not in relics:
+            out.add(names.title(link, "relic", rid, lang))
+    c = e.tab(S.Table.CARDS)
+    for r in states.deck_rows(e):
+        cid = int(c[r, int(S.CardCol.CARD_ID)])
+        if cid not in cards:
+            out.add(names.card(link, cid, 0, lang))
+    return sorted(out, key=len, reverse=True)
 
 
 def test_card_reward_compare(link, engine, card_screens):
@@ -167,11 +191,15 @@ def test_card_reward_compare(link, engine, card_screens):
             pick = max((r for r in res["rows"] if r["share"] is not None), key=lambda r: r["share"])
             assert pick["reasons"]  # the pick always says something
             starters = _starter_words(link, f, lang)
+            others = _other_names(link, f, lang)
             for r in res["rows"]:
                 for line in r["reasons"]:
                     assert line and "{" not in line and "%" not in line
                     # the character's starting cards and relics are never a reason
-                    assert not any(s in line for s in starters), (line, starters)
+                    bare = line
+                    for nm in others:
+                        bare = bare.replace(nm, "·")
+                    assert not any(s in bare for s in starters), (line, starters)
             W = res["wants"]
             assert W and W["n"] >= 20 and W["top"] and W["bottom"]
             scores = [x["score"] for x in W["top"]]

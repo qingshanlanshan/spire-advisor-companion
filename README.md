@@ -48,29 +48,34 @@ It never changes the SpireAdvisor mod or its models, and your in-game advice sta
 ```
 Game + SpireAdvisor ──TCP 47800──► companion relay ──► the mod's own server (port 47810)
                                     (forwards every byte unchanged; keeps a copy of each decision)
-Game + our bridge mod ──UDP 47802──► companion   ("the deck view / the map is open")
-Companion ──► overlay window over the game, and a settings page at http://127.0.0.1:47801
+Game + our mod ◄──UDP 47802──► companion   ("the deck view / the map is open"; the box to draw, clicks on it)
+Companion ──► the box, drawn in the game by our mod, and a settings page at http://127.0.0.1:47801
 ```
 
 - **Relay.** The mod connects to an advisor server on port 47800. The companion starts the mod's own
   server (unmodified, with the mod's own Python) on a side port and relays the traffic, keeping a copy
   of each decision. The panels edit those decisions into made-up states and score them with the same
   model the mod uses, loaded from your installed mod.
-- **Bridge mod.** The companion installs a tiny mod of its own, **SpireAdvisor Companion bridge**, in its
-  own folder (`<game>\mods\SpireAdvisorCompanionBridge`). It does two things:
+- **One folder in the game's mods.** Everything is in `<game>\mods\SpireAdvisorCompanion`: the companion's
+  code and a tiny mod of ours, **SpireAdvisor Companion** (`SpireAdvisorCompanion.dll`). The mod does two
+  things:
   - It **starts the companion with the game**, the way SpireAdvisor starts its own server: in the
-    background, with no window. The companion stops when the game closes.
+    background, with no window, using SpireAdvisor's own Python (read-only: nothing is installed into it),
+    or the companion's own if you made one (see Install). The companion stops when the game closes.
   - It tells the companion which screens are open. The game doesn't tell SpireAdvisor when you open your
     deck or the map by hand.
+  - It **draws the companion's box in the game**, with the game's own UI toolkit (Godot), the way
+    SpireAdvisor draws its panel. The companion says what to show; the mod sends back your clicks.
 
   It is active only when SpireAdvisor is: its manifest depends on SpireAdvisor, so the game loads it right
   after SpireAdvisor and not at all without it, and it checks again when it starts. It doesn't change the
   game (`affects_gameplay: false`) and never touches SpireAdvisor's folder.
-- **Overlay.** A see-through box on top of the game. It never takes the focus from the game, and it shows
-  only while the game is in front. **Drag it** anywhere; it stays there (double-click its top to put it
+- **The box.** A see-through box in the game, above its screens. Clicks, drags and the mouse wheel over it
+  go to the box, not to the game. **Drag it** anywhere; it stays there (double-click its top to put it
   back). A panel taller than the box **scrolls with the mouse wheel** over it (the header stays; a thin bar on
-  the right shows where you are). The game doesn't get that wheel, as long as Windows' "Scroll inactive
-  windows when I hover over them" is on (the default). Its header is always there, even with nothing else to show: the companion's name and version, and
+  the right shows where you are). If our mod can't draw it (the game's log says why), the companion draws
+  the same box as a window of its own over the game instead, if its Python has Tk (see Install). Its
+  header is always there, even with nothing else to show: the companion's name and version, and
   its state (SpireAdvisor's version, the model loading or on the GPU, any problem). **⚙** on the header
   shows the settings in the box; **⚙** again goes back. No pick odds or win chance: SpireAdvisor already
   shows them, so the box says why, and how much each choice changes the win chance.
@@ -84,49 +89,58 @@ Start the game without the companion and the mod works exactly as before.
 ## Requirements
 
 - Windows 10 or 11. Run the game in fullscreen or windowed; the overlay follows the game window.
-- Slay the Spire 2 with the SpireAdvisor mod (tested with **1.7.4**). Start the game once with the mod
-  and wait until its advisor panel connects, so the mod has set up its own Python.
-- Python 3.11 or newer (tested with 3.12), separate from the mod's Python.
-- An NVIDIA GPU is recommended. On an RTX 4060 Laptop GPU a panel takes about 0.2–0.5 s (the first one
-  after the model loads about 1.5 s, a map with many branches up to about 2 s). Without one it runs on
-  the CPU, more slowly.
-- About 3 GB of disk space for PyTorch.
+- Slay the Spire 2 with the SpireAdvisor mod (tested with **1.7.4**).
+- Optional, for the companion's own Python (see below): Python 3.10 or newer from
+  [python.org](https://www.python.org/downloads/), and an NVIDIA graphics card for the faster build.
 
 ## Install
 
-In PowerShell:
+1. Download `SpireAdvisorCompanion-<version>.zip` from the
+   [Releases](https://github.com/qingshanlanshan/spire-advisor-companion/releases) page.
+2. Unzip it into the game's `mods` folder, next to `SpireAdvisor`, so that you get
+   `<game>\mods\SpireAdvisorCompanion\`. (In Steam: right-click Slay the Spire 2, **Manage**, **Browse
+   local files**.)
+3. Start the game. SpireAdvisor and **SpireAdvisor Companion** should both be on in the game's mod list.
+
+That's all: from then on, starting the game starts the companion. It uses SpireAdvisor's own model and
+SpireAdvisor's own Python. The very first time, SpireAdvisor sets up its Python while the game starts, and
+the companion waits for it.
+
+**Upgrade:** close the game, delete the folder and unzip the new version. Your settings are kept: they are in
+`%LOCALAPPDATA%\SpireAdvisorCompanion`, not in the folder.
+
+**Uninstall:** close the game and delete the folder. Or run `uninstall.cmd` in it, which can also delete the
+companion's settings and logs. SpireAdvisor is not touched either way.
+
+**Optional: the companion's own Python.** SpireAdvisor's Python runs the model on the processor. Run
+`setup-python.cmd` in the folder to give the companion its own Python in
+`%USERPROFILE%\.spire-advisor-companion\venv`: with an NVIDIA graphics card it runs the model on the card,
+about twice as fast (a download of about 3 GB; `setup-python.cmd -Cpu` for the processor only). It also has
+Tk, for the window the companion falls back to if our mod can't draw the box in the game. The companion uses
+it from the next game start. Delete that folder to go back to SpireAdvisor's Python.
+
+**From the source** (to try changes, or to make the zip): with any Python 3.10 or newer and the game
+installed (the mod is compiled against the game's own files with the C# compiler that comes with Windows):
 
 ```powershell
 git clone https://github.com/qingshanlanshan/spire-advisor-companion.git
 cd spire-advisor-companion
-py -3.12 -m venv "$HOME\.spire-whatif\venv"
+py install.py
 ```
 
-(`py` comes with the python.org installer; with another Python 3.11+, run its `python.exe -m venv` instead.
-Keep the environment at `%USERPROFILE%\.spire-whatif\venv`: the shortcut and the `.cmd` file use it.
-The folder keeps the project's earlier name.)
-
-Install PyTorch for your GPU into that environment. Pick the command for your CUDA version at
-[pytorch.org](https://pytorch.org/get-started/locally/) (Pip). The tested build is:
+`install.py` builds the folder straight into the game's `mods` (close the game first); `install.py --zip
+dist` makes the release zip instead, and `install.py --uninstall` takes the folder out. The game is looked
+for in every Steam library, on any drive. If it isn't found, give its folder, the one with
+`SlayTheSpire2.exe`; it is remembered:
 
 ```powershell
-& "$HOME\.spire-whatif\venv\Scripts\python.exe" -m pip install "torch==2.15.0+cu132" -f https://download.pytorch.org/whl/cu132
+py install.py --game-dir "D:\Games\Slay the Spire 2"
 ```
 
-Then the rest, the bridge mod and the desktop shortcut:
-
-```powershell
-& "$HOME\.spire-whatif\venv\Scripts\python.exe" -m pip install -r requirements.txt
-& "$HOME\.spire-whatif\venv\Scripts\python.exe" install.py
-```
-
-`install.py` copies the program to `%USERPROFILE%\.spire-whatif\app`, builds the bridge mod with the C#
-compiler that comes with Windows and copies it to the game's `mods` folder, and puts **SpireAdvisor
-Companion** on your desktop. Right-click the shortcut to pin it to the taskbar or Start. Run `install.py`
-again after updating (`git pull`); your settings in the installed copy are kept.
-
-**Restart the game once after installing** so it loads the bridge mod. From then on, starting the game
-starts the companion.
+**Updating from an earlier version** (a desktop shortcut, a `SpireAdvisorCompanionBridge` folder in the
+game's mods, or a `.spire-whatif` folder): close the game and run `py install.py` once. It takes out the old
+mod folder and the shortcut, renames `%USERPROFILE%\.spire-whatif` to `.spire-advisor-companion` (it is then
+used as the companion's own Python), and your settings are carried over the next time the companion starts.
 
 ## Use
 
@@ -134,9 +148,8 @@ starts the companion.
    and it takes over the advisor's port before SpireAdvisor's own server comes up, so the game's advice
    goes through the companion from the start. The model loads onto the GPU while the game starts.
 2. To change settings, click **⚙** on the box: they open in the box, in the game (click **⚙** again to
-   go back). The same settings are on the companion's page, http://127.0.0.1:47801/, which the desktop
-   shortcut opens. The shortcut also starts the companion without the game (it then keeps running when
-   the game closes, and the game uses it when it starts). If the game was started first without the
+   go back). The same settings are on the companion's page, http://127.0.0.1:47801/, while the game runs
+   (**Open the companion's page in the browser** in the box's settings opens it). If the game was started first without the
    companion, the page shows "taking over from the game's own advisor server" for a moment.
 3. Play as usual. The overlay appears on the right of the game (drag it wherever you like):
 
@@ -207,12 +220,12 @@ preference for this deck right now, not a tier list.
 
 **When it runs.** Panels are computed when their screen comes up, on the GPU; a panel that is turned off
 is never computed. The companion has no window. Started by the game, it stops when the game closes (right
-away, or 15 s after a crash). Started from the shortcut, it keeps running when you close the game, and five
+away, or 15 s after a crash). Started on its own (below), it keeps running when you close the game, and five
 minutes after the game closes it releases the model from the GPU until the game comes back. **⏻** on the
 page stops it; while the game runs, its advice then stops until the game is restarted.
 
-`Start SpireAdvisor + Companion.cmd` in the installed folder starts it with a console window instead, which
-is handy for seeing what it does.
+`Start SpireAdvisor + Companion.cmd` in the folder starts it without the game and with a console window,
+which is handy for seeing what it does; the game uses it when it starts.
 
 ## Settings
 
@@ -226,10 +239,10 @@ stays even with every panel off. In Chinese, card, relic, potion and event names
 (`SlayTheSpire2.pck`, read-only) and are cached until the game updates.
 
 **Game logs.** Every screen the mod is asked about is logged, always: one compressed file per game (about
-1 MB for a whole run) in `%LOCALAPPDATA%\SpireWhatIf\logs`. The newest 10 are kept ("Game logs to keep",
+1 MB for a whole run) in `%LOCALAPPDATA%\SpireAdvisorCompanion\logs`. The newest 10 are kept ("Game logs to keep",
 1–50). They stay on your computer; they help look into a problem afterwards and feed the tests.
 
-More in `%USERPROFILE%\.spire-whatif\app\settings.local.json` (created when you change a setting):
+More in `%LOCALAPPDATA%\SpireAdvisorCompanion\settings.local.json` (created when you change a setting):
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -263,64 +276,60 @@ mod's Python in `%USERPROFILE%\.spireadvisor`.
 
 ## Troubleshooting
 
-Logs are in `%LOCALAPPDATA%\SpireWhatIf`:
+Logs are in `%LOCALAPPDATA%\SpireAdvisorCompanion`:
 
 - `logs\`: the game logs (see Settings)
 - `companion.log`: the companion
 - `modserver.log`: the mod's server
 - `console.log`: start-up output
-- `launch.log`: each start from the shortcut
+- `launch.log`: each start the game asked for, and which Python it used
 
-The bridge mod writes lines starting with `[SpireAdvisorCompanionBridge]` to the game's log
+Our mod writes lines starting with `[SpireAdvisorCompanion]` to the game's log
 (`%APPDATA%\SlayTheSpire2\logs\godot.log`).
 
-- **The page says "bridge mod: not heard", or the companion doesn't start with the game.** Restart the
-  game once after installing. Make sure SpireAdvisor and **SpireAdvisor Companion bridge** are both on in
-  the game's mod list. The game's log shows what the bridge did (lines starting with
-  `[SpireAdvisorCompanionBridge]`), and `launch.log` each start it asked for.
-- **No overlay.** Check that **Show the overlay over the game** and the panel are on, and that the game is
-  the window in front. The page's "On screen now" shows what the overlay would draw.
+- **The companion doesn't start with the game.** Make sure SpireAdvisor and **SpireAdvisor Companion** are
+  both on in the game's mod list, and that the folder is `<game>\mods\SpireAdvisorCompanion` (not one level
+  deeper, as some unzip tools make it). The game's log shows what our mod did, and `launch.log` why a Python
+  wasn't used. If SpireAdvisor's Python can't run the companion, a message says so: run `setup-python.cmd`.
+- **The page works but there is no box in the game.** The game's log says why our mod couldn't draw it
+  (lines starting with `[SpireAdvisorCompanion]`); the companion then draws it as a window instead, which
+  needs a Python with Tk (`setup-python.cmd`). Also check that the panel is on in the settings. The page's
+  "On screen now" shows what the box would draw.
 - **"Port 47800 is used by another program".** Something other than the mod's own server holds the port.
-  Close it, then start the companion again.
+  Close it, then start the game again.
 - **Nothing opens.** Check `launch.log` and `console.log`. Ports 47800, 47801, 47802 and 47810 must be
   free (or change them in the settings).
 - **A panel shows an error.** Check `companion.log`. After a SpireAdvisor update, see Limits.
 
-## Uninstall
-
-```powershell
-& "$HOME\.spire-whatif\venv\Scripts\python.exe" "$HOME\.spire-whatif\app\install.py" --uninstall
-```
-
-This removes the shortcut and the bridge mod's folder (so the game no longer starts the companion). Then delete `%USERPROFILE%\.spire-whatif` (program
-and Python environment) and `%LOCALAPPDATA%\SpireWhatIf` (logs and caches). Nothing else was changed.
-
 ## Development
 
 - `companion/`: relay, mod-server launcher, recorder, bridge listener (`bridge.py`), which panel to show
-  and its background work (`auto.py`), the overlay window (`overlay.py`), settings page and API, start-up
-  and stop rules.
+  and its background work (`auto.py`), what the box shows (`overlay.py`, which also draws the fallback
+  window) and sending it to our mod (`gamebox.py`), settings page and API, start-up and stop rules.
 - `whatif/`: editing the mod's frames, map routes, reasons, the card ranking (`wants.py`) and the deck
   check (`concepts.py`; new cards are built the way the game encodes them, and the tests check this
   against every recorded card).
-- `bridge/`: the bridge mod (`SpireAdvisorCompanionBridge.cs` and its manifest) and `build.py`, which
-  compiles it against your installed game and installs or removes it.
-- `launch.py`: what the shortcut runs (opens the page, starting the companion if needed).
-- `install.py`: copies the program, installs the bridge mod and makes the shortcut.
+- `bridge/`: our mod (`SpireAdvisorCompanion.cs`; `Box.cs` draws the box in the game; `MiniJson.cs`; the
+  manifest) and `build.py`, which compiles it against your installed game.
+- `launch.py`: what our mod runs when the game starts: it picks the Python (the companion's own, else
+  SpireAdvisor's, each checked to import PyTorch and numpy) and starts the companion. Standard library only.
+- `install.py`: builds the drop-in folder into the game's mods, or the release zip.
+- `setup-python.cmd`/`.ps1`, `uninstall.cmd`: shipped in the folder for players.
 - `tools/make_icon.py`: draws `companion/icon.ico`.
 
 Run from the checkout with a console: `python -B -m companion` (`--no-browser`, `--no-overlay`,
-`--record`, `--listen/--upstream/--web/--bridge <port>`, `--stop-after-idle <minutes>`). Edits to
-`whatif/` take effect on the next screen without a restart. The shortcut runs the installed copy, so run
-`install.py` after changes.
+`--record`, `--listen/--upstream/--web/--bridge <port>`, `--stop-after-idle <minutes>`), with a Python that
+has PyTorch and numpy. Edits to `whatif/` take effect on the next screen without a restart. The game runs the
+copy in its mods folder, so run `install.py` after changes (with the game closed).
 
 Tests run on recorded screens: the newest game logs, and recordings made with `--record` (all traffic,
-uncompressed, in `recordings/`, which is git-ignored because it holds your game states). Screens not
-recorded yet are skipped.
+uncompressed, in `%LOCALAPPDATA%\SpireAdvisorCompanion\recordings`, kept on your computer because they hold
+your game states). Screens not recorded yet are skipped. They need PyTorch, numpy and pytest
+(`requirements.txt`):
 
 ```powershell
-& "$HOME\.spire-whatif\venv\Scripts\python.exe" -B -m pytest -q -p no:cacheprovider tests
-& "$HOME\.spire-whatif\venv\Scripts\python.exe" -B -m whatif.inspect "$env:LOCALAPPDATA\SpireWhatIf\logs\<file>.sarec.gz"   # list decisions
+& "$HOME\.spire-advisor-companion\venv\Scripts\python.exe" -B -m pytest -q -p no:cacheprovider tests
+& "$HOME\.spire-advisor-companion\venv\Scripts\python.exe" -B -m whatif.inspect "$env:LOCALAPPDATA\SpireAdvisorCompanion\logs\<file>.sarec.gz"   # list decisions
 ```
 
 ## Credits
@@ -349,10 +358,12 @@ SpireAdvisor Companion 是《杀戮尖塔 2》SpireAdvisor 模组的伴侣程序
 - **战斗**：模型预计整场战斗会损失多少生命（开战时的预计和现在根据战况的预计），以及到目前为止实际损失了多少。战斗结束后，卡牌奖励和地图上会显示上一场战斗的实际损失和预计损失。战斗前无法预测（怪物和抽牌未知），所以下一个房间的数字是本幕这类战斗（普通、精英、首领）的平均值；本幕还没有时，用你记录的同角色对局中同一幕的平均值。
 - **理由怎么来的**：每条理由都是测出来的：在当前画面的副本里只改一样东西（你的一组牌或遗物、药水、生命、金币、多两张某类牌、换成本幕其他首领、把剩下的精英换成普通怪），再让模型判断一次。只有明显改变选择的才会写出来；卡牌奖励中还必须改变这张牌相对跳过的评分，并且比其他奖励牌更受影响。初始牌和初始遗物（打击、防御……）、它们的升级版以及只在拾取时生效的遗物不会被列为理由。浮层里不显示选择概率和胜率：SpireAdvisor 已经显示了。
 - **牌组检查**：打开牌组时，显示这副牌依赖什么、模型还想加入或删掉什么，每一项都是改动牌组后让模型重新打分得到的。
-- **游戏内设置**：点浮层上的 **⚙**，设置直接显示在浮层里：语言、每个面板的开关（关闭的面板不会计算）、每项附加内容各自的开关（优势和弱点、是否准备好面对精英、下一个房间这类战斗的生命损失、战斗中的生命损失、胜率条；默认都打开）、文字大小、不透明度、把浮层放回原位、保留的游戏日志数。浮层可以**拖动**到任意位置并会记住（双击顶部回到原位）。面板比浮层高时，把鼠标放在浮层上**用滚轮滚动**（顶部保持不动，右侧细条显示位置）；只要 Windows 的“悬停时滚动非活动窗口”是打开的（默认打开），游戏就不会收到这次滚动。浮层顶部始终显示伴侣程序的名称、版本和状态（SpireAdvisor 版本、模型是否在加载或已在 GPU 上、出现的问题），即使没有面板也会显示；点 **⚙** 打开设置，再点一次 **⚙** 返回。浮层不会抢走游戏的焦点，只在游戏处于前台时显示。
-- **游戏日志**：始终记录模组被询问的每个画面，每局一个压缩文件（整局约 1 MB），保存在 `%LOCALAPPDATA%\SpireWhatIf\logs`，默认保留最新 10 个（可设 1–50）。只保存在本机。
-- **桥接模组**：`install.py` 会在游戏的 `mods` 文件夹里装一个我们自己的小模组 `SpireAdvisorCompanionBridge`（单独的文件夹，不改动 SpireAdvisor，不影响游戏玩法）。它像 SpireAdvisor 启动自己的服务器那样，**随游戏在后台启动伴侣程序**（游戏关闭时伴侣程序也会停止），并把“哪些界面打开着”发给本机的伴侣程序。它只在 SpireAdvisor 加载时工作：清单里声明依赖 SpireAdvisor，没有 SpireAdvisor 时游戏不会加载它。安装后请重启一次游戏。
-- **网页**：双击桌面上的 **SpireAdvisor Companion** 或打开 http://127.0.0.1:47801/，可以看到同样的设置和当前面板（桌面快捷方式也可以不开游戏单独启动伴侣程序）。游戏和伴侣程序谁先启动都可以，伴侣程序不会打开游戏。
+- **游戏内设置**：点浮层上的 **⚙**，设置直接显示在浮层里：语言、每个面板的开关（关闭的面板不会计算）、每项附加内容各自的开关（优势和弱点、是否准备好面对精英、下一个房间这类战斗的生命损失、战斗中的生命损失、胜率条；默认都打开）、文字大小、不透明度、把浮层放回原位、保留的游戏日志数。浮层可以**拖动**到任意位置并会记住（双击顶部回到原位）。面板比浮层高时，把鼠标放在浮层上**用滚轮滚动**（顶部保持不动，右侧细条显示位置）；浮层上的点击、拖动和滚轮不会传给游戏。浮层顶部始终显示伴侣程序的名称、版本和状态（SpireAdvisor 版本、模型是否在加载或已在 GPU 上、出现的问题），即使没有面板也会显示；点 **⚙** 打开设置，再点一次 **⚙** 返回。浮层由我们的模组用游戏自己的界面工具（Godot）画在游戏里，和 SpireAdvisor 画它的面板一样；模组画不了时（游戏日志里会写明原因），伴侣程序改用自己的窗口画同样的浮层（需要带 Tk 的 Python，见下文）。
+- **游戏日志**：始终记录模组被询问的每个画面，每局一个压缩文件（整局约 1 MB），保存在 `%LOCALAPPDATA%\SpireAdvisorCompanion\logs`，默认保留最新 10 个（可设 1–50）。只保存在本机。
+- **一个文件夹**：所有东西都在游戏 `mods` 里的 `SpireAdvisorCompanion` 文件夹中：伴侣程序的代码和我们自己的小模组 **SpireAdvisor Companion**（不改动 SpireAdvisor，不影响游戏玩法）。这个模组像 SpireAdvisor 启动自己的服务器那样，**随游戏在后台启动伴侣程序**（游戏关闭时伴侣程序也会停止），使用 SpireAdvisor 自己的 Python（只读，不往里装任何东西），并把“哪些界面打开着”发给本机的伴侣程序。它只在 SpireAdvisor 加载时工作：清单里声明依赖 SpireAdvisor，没有 SpireAdvisor 时游戏不会加载它。
+- **网页**：游戏运行时打开 http://127.0.0.1:47801/（浮层设置里的“在浏览器中打开伴侣程序页面”也能打开），可以看到同样的设置和当前面板。伴侣程序不会打开游戏。
 - 不修改 SpireAdvisor 模组和它的模型，游戏内建议完全不变。这些理由是对模型的测量，不是已被证明的策略。
 
-安装：按上面的 Install 步骤操作（需要 Windows、已运行过一次的 SpireAdvisor、Python 3.11+；建议使用 NVIDIA 显卡）。运行 `install.py` 后重启一次游戏，之后正常启动游戏即可，伴侣程序会自动启动。设置页可切换为中文，卡牌等名称使用游戏官方译名。
+安装：从 [Releases](https://github.com/qingshanlanshan/spire-advisor-companion/releases) 下载 `SpireAdvisorCompanion-<版本>.zip`，解压到游戏的 `mods` 文件夹（和 `SpireAdvisor` 并列，得到 `<游戏>\mods\SpireAdvisorCompanion\`），然后正常启动游戏，伴侣程序会自动启动。**升级**：关闭游戏，删除文件夹，解压新版本（设置保存在 `%LOCALAPPDATA%\SpireAdvisorCompanion`，不会丢失）。**卸载**：关闭游戏后删除文件夹，或运行其中的 `uninstall.cmd`（可同时删除设置和日志）。
+
+可选：SpireAdvisor 的 Python 只用处理器运行模型。运行文件夹里的 `setup-python.cmd` 可以给伴侣程序装一个自己的 Python（需要 python.org 的 Python 3.10+）：有 NVIDIA 显卡时用显卡运行模型，大约快一倍（约 3 GB 下载）；它还带 Tk，模组画不了浮层时可以用窗口代替。删除 `%USERPROFILE%\.spire-advisor-companion` 即可回到 SpireAdvisor 的 Python。设置页可切换为中文，卡牌等名称使用游戏官方译名。

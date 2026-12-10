@@ -1,4 +1,5 @@
-"""Companion settings, stored in ``settings.local.json`` next to the project (git-ignored)."""
+"""Companion settings, stored in ``settings.local.json`` in the companion's data folder
+(``%LOCALAPPDATA%\\SpireAdvisorCompanion``; ``paths.settings_file``)."""
 from __future__ import annotations
 
 import json
@@ -6,7 +7,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from .paths import project_dir
+from .paths import settings_file
 
 DEFAULTS: dict[str, Any] = {
     "language": "en",              # "en" | "zh"
@@ -26,7 +27,7 @@ DEFAULTS: dict[str, Any] = {
     "overlay_opacity": 0.92,
     "overlay_x": -1.0,             # where the box was dragged to, as a share of the game's picture (-1: right side)
     "overlay_y": -1.0,
-    "logs_keep": 10,               # game logs kept in %LOCALAPPDATA%\\SpireWhatIf\\logs (one per game, always on)
+    "logs_keep": 10,               # game logs kept in %LOCALAPPDATA%\\SpireAdvisorCompanion\\logs (one per game, always on)
     "listen_port": 47800,          # where the mod connects
     "upstream_port": 47810,        # where the mod's own server runs under the companion
     "web_port": 47801,
@@ -44,7 +45,7 @@ LOGS_KEEP = (1, 2, 3, 5, 10, 20, 30, 50)  # the choices offered
 
 class Settings:
     def __init__(self, path: Path | None = None) -> None:
-        self.path = path or (project_dir() / "settings.local.json")
+        self.path = path or settings_file()
         self._lock = threading.Lock()
         self._data: dict[str, Any] = dict(DEFAULTS)
         if self.path.is_file():

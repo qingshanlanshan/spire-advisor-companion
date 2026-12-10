@@ -5,6 +5,7 @@ import socket
 import subprocess
 import sys
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -188,6 +189,7 @@ def test_the_launcher_when_the_game_starts_it(monkeypatch, capsys):
 
     monkeypatch.setattr(launch, "_settings", lambda: {"web_port": 1})
     monkeypatch.setattr(launch, "_port_open", lambda port: True)
+    monkeypatch.setattr(launch, "pick_python", lambda wait=False: (Path(sys.executable), []))
     assert launch.main(["--with-game", "--dry-run"]) == 0
     assert "would leave it" in capsys.readouterr().out  # already running: no second one, no page
     monkeypatch.setattr(launch, "_port_open", lambda port: False)
@@ -196,22 +198,79 @@ def test_the_launcher_when_the_game_starts_it(monkeypatch, capsys):
     assert "would start" in out and "--with-game" in out
 
 
-def test_the_bridge_mod_is_told_where_the_companion_is(tmp_path, monkeypatch):
-    sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1] / "bridge"))
-    try:
-        import build
-    finally:
-        sys.path.pop(0)
-    fake = tmp_path / "out" / f"{build.NAME}.dll"
+def test_the_launcher_picks_a_python_that_can_run_the_companion(monkeypatch):
+    import launch
+
+    own, theirs = Path("C:/own/python.exe"), Path("C:/spireadvisor/python.exe")
+    paths = launch._paths()
+    monkeypatch.setattr(paths, "python_choices", lambda: [own, theirs])
+    monkeypatch.setattr(launch, "usable", lambda py: "" if py == theirs else f"{py} can't import PyTorch")
+    py, why = launch.pick_python()
+    assert py == theirs and why == [f"{own} can't import PyTorch"]
+    monkeypatch.setattr(launch, "usable", lambda py: "no")
+    assert launch.pick_python() == (None, ["no", "no"])
+    monkeypatch.setattr(paths, "python_choices", lambda: [])
+    py, why = launch.pick_python()
+    assert py is None and "start the game once" in why[0]
+
+
+def test_the_check_and_start_commands_run(tmp_path):
+    import subprocess
+
+    import launch
+
+    assert launch.usable(Path(sys.executable)) == ""  # the test Python has PyTorch and numpy
+    assert "didn't run" in launch.usable(tmp_path / "missing.exe")
+    # the start command puts the program folder on the path itself, as SpireAdvisor's portable Python needs
+    cmd = launch.companion_command(["--help"], Path(sys.executable))
+    cmd[0] = sys.executable  # with a console, to read what it prints
+    env = {k: v for k, v in __import__("os").environ.items() if k != "PYTHONPATH"}
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=120, cwd=tmp_path, env=env)
+    assert r.returncode == 0 and "--with-game" in r.stdout
+
+
+def test_the_drop_in_folder(tmp_path, monkeypatch):
+    import zipfile
+
+    import install
+
+    b = install._bridge()
+    fake = tmp_path / "out" / f"{b.NAME}.dll"
     fake.parent.mkdir()
     fake.write_bytes(b"MZ")
-    monkeypatch.setattr(build, "build", lambda game, out: fake)
-    monkeypatch.setattr(build, "mod_folder", lambda game: tmp_path / "mods" / build.NAME)
-    dest = build.install(tmp_path, tmp_path / "pythonw.exe", tmp_path / "app" / "launch.py")
-    cfg = (dest / build.CFG).read_text(encoding="utf-8").splitlines()
-    assert cfg == [f"python={tmp_path / 'pythonw.exe'}", f"launch={tmp_path / 'app' / 'launch.py'}"]
-    assert (dest / f"{build.NAME}.json").is_file()
-    # installed and newer than its source: not built or copied again (the running game may have it loaded)
-    monkeypatch.setattr(build, "build", lambda game, out: (_ for _ in ()).throw(AssertionError("rebuilt")))
-    build.install(tmp_path, tmp_path / "pythonw.exe", tmp_path / "app" / "launch.py")
-    assert build.uninstall(tmp_path) and not dest.exists()
+    monkeypatch.setattr(b, "build", lambda game, out: fake)
+    dest = tmp_path / "mods" / install.NAME
+    dest.mkdir(parents=True)
+    (dest / "companion.cfg").write_text("old", encoding="utf-8")  # an earlier version's file: removed
+    assert install.assemble(dest, tmp_path) > 10
+    names = {p.name for p in dest.iterdir()}
+    assert {"companion", "whatif", "launch.py", f"{b.NAME}.dll", f"{b.NAME}.json", "README.md", "LICENSE",
+            "setup-python.cmd", "uninstall.cmd"} <= names and "companion.cfg" not in names
+    assert "bridge" not in names and "tests" not in names and "install.py" not in names
+    assert not list(dest.rglob("__pycache__")) and not (dest / "settings.local.json").exists()
+    # up to date: nothing copied or built again (the running game may have the dll loaded)
+    monkeypatch.setattr(b, "build", lambda game, out: (_ for _ in ()).throw(AssertionError("rebuilt")))
+    assert install.assemble(dest, tmp_path) == 0
+    # the release zip holds the one folder, to unzip into the game's mods
+    monkeypatch.setattr(b, "up_to_date", lambda dll: False)
+    monkeypatch.setattr(b, "build", lambda game, out: fake)
+    z = install.make_zip(tmp_path / "dist", tmp_path)
+    assert z.name == f"{install.NAME}-{install.version()}.zip"
+    with zipfile.ZipFile(z) as f:
+        tops = {n.split("/")[0] for n in f.namelist()}
+        assert tops == {install.NAME} and f"{install.NAME}/launch.py" in f.namelist()
+
+
+def test_settings_live_in_the_data_folder(tmp_path, monkeypatch):
+    from companion import paths
+
+    monkeypatch.setattr(paths, "companion_data_dir", lambda: tmp_path / "data")
+    (tmp_path / "data").mkdir()
+    monkeypatch.setattr(paths, "home_dir", lambda: tmp_path / "home")
+    (tmp_path / "home" / "app").mkdir(parents=True)
+    (tmp_path / "home" / "app" / paths.SETTINGS_FILE).write_text('{"language": "zh"}', encoding="utf-8")
+    f = paths.settings_file()  # carried over from the earlier install once
+    assert f == tmp_path / "data" / paths.SETTINGS_FILE and "zh" in f.read_text(encoding="utf-8")
+    f.write_text("{}", encoding="utf-8")
+    assert paths.settings_file().read_text(encoding="utf-8") == "{}"  # not again
+    assert paths.recordings_dir() == tmp_path / "data" / "recordings"
