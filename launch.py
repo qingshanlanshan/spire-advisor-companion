@@ -1,10 +1,13 @@
-r"""Open the What-If page, starting the companion first if it isn't running.
+r"""Open the companion's page, starting the companion first if it isn't running.
 
 The desktop shortcut (made by install.py) runs this with pythonw, so nothing pops up but the page.
 The companion runs without a window; see README.md for when it stops. Its console output goes to
 ``%LOCALAPPDATA%\SpireWhatIf\console.log``, and this script notes each start in ``launch.log`` there.
 
-    pythonw launch.py [--no-game] [--dry-run] [other companion options]
+    pythonw launch.py [--dry-run] [other companion options]
+
+The bridge mod runs it with ``--with-game`` when the game starts: then it opens nothing, leaves a companion
+that is already running alone.
 """
 from __future__ import annotations
 
@@ -78,6 +81,13 @@ def _main(argv: list[str] | None = None) -> int:
     if "--web" in extra[:-1]:
         port = int(extra[extra.index("--web") + 1])
     url = f"http://127.0.0.1:{port}/"
+    with_game = "--with-game" in extra
+    if _port_open(port) and with_game:
+        if dry:
+            print("already running: would leave it")
+        else:
+            note("started by the game; the companion is already running")
+        return 0
     if _port_open(port):
         if dry:
             print(f"already running: would open {url}")

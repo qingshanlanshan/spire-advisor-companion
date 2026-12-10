@@ -1,7 +1,6 @@
 @echo off
-rem Starts the What-If companion (which starts the mod's own advisor server),
-rem then opens the browser page and launches Slay the Spire 2 through Steam.
-rem Close the game first: the companion needs port 47800 before the mod starts.
+rem Starts SpireAdvisor Companion with a console window: it starts the mod's own advisor server
+rem and opens the browser page. Start the game before or after it; the companion never opens the game.
 cd /d "%~dp0"
 set "PY=%USERPROFILE%\.spire-whatif\venv\Scripts\python.exe"
 if not exist "%PY%" (

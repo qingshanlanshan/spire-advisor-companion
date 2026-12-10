@@ -21,22 +21,22 @@ LABELS = {2: "Go straight · ?", 3: "Go right · Monster"}
 # ---------------------------------------------------------------------- sentences (no mod needed)
 @pytest.mark.parametrize("lang", ["en", "zh"])
 def test_map_lines(lang):
-    p = {2: 0.989, 3: 0.011}
-    flip = [(GOLD, {2: 0.01, 3: 0.99}), (CARD, {2: 0.98, 3: 0.02})]
-    best = template.map_line(lang, 2, 2, p, flip, LABELS, FACTS)
-    other = template.map_line(lang, 3, 2, p, flip, LABELS, FACTS)
-    for s in (best, other):
-        assert s and "{" not in s and "233" in s
-    assert "Go right · Monster" in best and "99%" in best
-    if lang == "en":
-        assert best.startswith("Mainly because of your 233 gold: with no gold, the model would take Go right · Monster instead")
-        assert other.startswith("Held back mainly by your 233 gold: with no gold, the model would take this instead")
-    lean = [(CARD, {2: 0.85, 3: 0.15})]
-    assert "Bulk Up+" in template.map_line(lang, 2, 2, p, lean, LABELS, FACTS)
-    tiny = [(CARD, {2: 0.97, 3: 0.03})]  # under 5 points: nothing is named
     from whatif.i18n import w
-    assert template.map_line(lang, 2, 2, p, tiny, LABELS, FACTS) == w(lang, "map_nothing")
-    assert template.map_line(lang, 3, 2, p, [], LABELS, FACTS) == w(lang, "map_nothing")
+    from whatif.reasons import why
+
+    base = {2: 2.0, 3: -2.0}  # the model's scores of the two ways on
+    gold = SimpleNamespace(label="Gold", kind="gold", key=None, n=0)
+    card = SimpleNamespace(label="Bulk Up+", kind="card", key=None, n=0)
+    lines = why.screen_reasons(lang, base, [(gold, {2: -2.0, 3: 2.0}), (card, {2: 1.9, 3: -1.9})], FACTS, "map")
+    assert lines[2] == [w(lang, "rs_gold", 233)]  # no gold: the other way would be taken
+    assert lines[3] == []  # what holds the other way back is the pick's own reason: not said twice
+    for line in lines[2]:
+        assert "{" not in line and "%" not in line
+    lean = why.screen_reasons(lang, base, [(card, {2: 0.5, 3: -0.5})], FACTS, "map")
+    assert "Bulk Up+" in lean[2][0]
+    tiny = why.screen_reasons(lang, base, [(card, {2: 1.8, 3: -1.8})], FACTS, "map")  # too small to name
+    assert tiny[2] == [w(lang, "map_nothing")] and tiny[3] == []
+    assert why.screen_reasons(lang, {2: 1.0}, [], FACTS, "map") == {2: []}  # one way on: nothing to explain
 
 
 @pytest.mark.parametrize("lang", ["en", "zh"])
@@ -116,15 +116,3 @@ def test_map_compare(link, engine, run_exchanges):
                         assert abs(r["share"] - mod[r["row"]] / sum(mod[x["row"]] for x in res["rows"])) < 0.05
 
 
-def test_review_judges_map_choices_by_probabilities(link, engine, run_exchanges):
-    from whatif import review
-
-    maps = _maps(link, run_exchanges)
-    if not maps:
-        pytest.skip("no map screen recorded")
-    ds = review.decisions(link, run_exchanges)
-    if not any(d.kind == "MAP" for d in ds):
-        pytest.skip("no map decision with a following screen")
-    res = review.review_exchanges(engine, run_exchanges[-40:], "test", "en")
-    assert "map" in res and res["map"]["n"] >= 0
-    assert all(f["screen"] != "Map" for f in res["flagged"])

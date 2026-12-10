@@ -1,11 +1,13 @@
 """Install the companion with a desktop shortcut that starts it and opens its page.
 
 Copies the program to ``%USERPROFILE%\\.spire-whatif\\app`` (your settings and recordings there are
-kept) and puts "SpireAdvisor What-If" on the desktop; it runs ``launch.py`` with the companion's own
-Python. Nothing outside your user account changes, and the mod's folder is never touched.
+kept) and puts "SpireAdvisor Companion" on the desktop; it runs ``launch.py`` with the companion's own
+Python. It also builds our small bridge mod (it starts the companion with the game, only when SpireAdvisor
+is loaded) and puts it in its own folder, ``<game>\\mods\\SpireAdvisorCompanionBridge``
+(it tells the companion when the deck view or the map is open). SpireAdvisor's folder is never touched.
 
     python install.py              install, or update after the code changed
-    python install.py --uninstall  remove the shortcut (the app folder stays; delete it by hand if you like)
+    python install.py --uninstall  remove the shortcut and the bridge mod (the app folder stays)
 """
 from __future__ import annotations
 
@@ -20,10 +22,11 @@ SRC = Path(__file__).resolve().parent
 HOME = Path.home() / ".spire-whatif"
 APP = HOME / "app"
 VENV_PYW = HOME / "venv" / "Scripts" / "pythonw.exe"
-DIRS = ("companion", "whatif")
+DIRS = ("companion", "whatif", "bridge")
 FILES = ("launch.py", "install.py", "README.md", "requirements.txt", "Start SpireAdvisor + Companion.cmd")
-SKIP = {"__pycache__", ".pytest_cache"}
-SHORTCUT_NAME = "SpireAdvisor What-If.lnk"
+SKIP = {"__pycache__", ".pytest_cache", "build"}
+SHORTCUT_NAME = "SpireAdvisor Companion.lnk"
+OLD_SHORTCUTS = ("SpireAdvisor What-If.lnk",)  # the name before the rename
 OLD_LINK_KEY = r"Software\Classes\spirewhatif"  # an earlier version's link; Chrome would not pass it on
 
 _SHORTCUT_PS = r"""
@@ -34,7 +37,7 @@ $s.TargetPath = $env:SW_TARGET
 $s.Arguments = $env:SW_ARGS
 $s.WorkingDirectory = $env:SW_DIR
 $s.IconLocation = $env:SW_ICON
-$s.Description = 'Start the SpireAdvisor What-If companion and open its page'
+$s.Description = 'Start SpireAdvisor Companion and open its page'
 $s.Save()
 $path
 """
@@ -75,9 +78,9 @@ def shortcut_args() -> str:
     return f'-B "{APP / "launch.py"}"'
 
 
-def shortcut(pyw: Path | None, remove: bool = False) -> str:
+def shortcut(pyw: Path | None, remove: bool = False, name: str = SHORTCUT_NAME) -> str:
     """Create (or remove) the desktop shortcut; returns its path ("" if there was nothing to remove)."""
-    env = dict(os.environ, SW_NAME=SHORTCUT_NAME, SW_REMOVE="1" if remove else "", SW_TARGET=str(pyw or ""),
+    env = dict(os.environ, SW_NAME=name, SW_REMOVE="1" if remove else "", SW_TARGET=str(pyw or ""),
                SW_ARGS=shortcut_args(), SW_DIR=str(APP), SW_ICON=f"{APP / 'companion' / 'icon.ico'},0")
     out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", _SHORTCUT_PS], env=env,
                          capture_output=True, text=True, timeout=60,
@@ -108,13 +111,36 @@ def remove_old_link() -> bool:
         return False
 
 
+def bridge_mod(remove: bool = False, pyw: Path | None = None) -> str:
+    """Build and install the bridge mod (or remove it); returns what happened, in a line."""
+    sys.path.insert(0, str(SRC / "bridge"))
+    try:
+        import build as bridge_build  # bridge/build.py
+    finally:
+        sys.path.pop(0)
+    game = bridge_build.game_dir()
+    if game is None:
+        return "Slay the Spire 2 was not found, so the bridge mod wasn't installed (see bridge/build.py)."
+    if remove:
+        return ("Removed the bridge mod: " if bridge_build.uninstall(game) else "No bridge mod to remove: ") + \
+            str(bridge_build.mod_folder(game))
+    try:
+        dest = bridge_build.install(game, pyw, APP / "launch.py" if pyw is not None else None)
+        return f"Bridge mod: {dest} (restart the game once to load it; it starts the companion with the game)"
+    except Exception as e:  # noqa: BLE001 - the overlay still works without it
+        return f"The bridge mod could not be installed ({e}); the deck check won't open with the deck view."
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--uninstall", action="store_true", help="remove the desktop shortcut")
     args = ap.parse_args(argv)
     if args.uninstall:
         print("Removed the desktop shortcut." if shortcut(None, remove=True) else "There was no desktop shortcut.")
+        for old in OLD_SHORTCUTS:
+            shortcut(None, remove=True, name=old)
         remove_old_link()
+        print(bridge_mod(remove=True))
         print(f"The app folder stays: {APP}")
         return 0
     pyw = VENV_PYW if VENV_PYW.is_file() else Path(sys.executable).with_name("pythonw.exe")
@@ -127,9 +153,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Copied {copy_app()} changed files to {APP}")
     if remove_old_link():
         print("Removed the old spirewhatif:// link.")
+    for old in OLD_SHORTCUTS:
+        if shortcut(None, remove=True, name=old):
+            print(f"Removed the old desktop shortcut {old[:-4]!r}.")
+    print(bridge_mod(pyw=pyw))
     print(f"Desktop shortcut: {shortcut(pyw)}")
     print(f'  runs: "{pyw}" {shortcut_args()}')
-    print("Changes to companion/ take effect when the companion next starts; whatif/ changes on the next click.")
+    print("Changes to companion/ take effect when the companion next starts; whatif/ changes on the next screen.")
     return 0
 
 

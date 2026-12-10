@@ -16,7 +16,7 @@ _TABLE = {
     "card": ("cards", "title"), "relic": ("relics", "title"), "potion": ("potions", "title"),
     "power": ("powers", "title"), "monster": ("monsters", "name"), "orb": ("orbs", "title"),
     "enchantment": ("enchantments", "title"), "affliction": ("afflictions", "title"),
-    "event": ("events", "title"), "character": ("characters", "title"),
+    "event": ("events", "title"), "character": ("characters", "title"), "encounter": ("encounters", "title"),
 }
 GAME_LANG = {"zh": "zhs"}
 _lock = threading.Lock()

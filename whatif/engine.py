@@ -1,12 +1,14 @@
-"""Analysis engine: "Compare options" (what-if states) and "Why?" (factors + reason) for one screen.
+"""Analysis engine behind the overlay: the route plan (map), card rewards, reasons for event and card choices, and
+the deck check.
 
-Runs only when the page asks (a button click); everything runs on the GPU copy of the model the mod's
-server is currently using.
+Everything runs on the GPU copy of the model the mod's server is currently using, in the companion's own process;
+the mod's advice is never touched.
 """
 from __future__ import annotations
 
 import logging
 import math
+import re
 import sys
 import threading
 import time
@@ -19,7 +21,7 @@ def _drop_stale_siblings() -> None:
     """After a hot reload the ``whatif`` package (and its subpackages) can still hold the old submodules
     as attributes, and ``from . import x`` returns those instead of loading the new code. Drop every
     attribute whose module is no longer the one in ``sys.modules``, so the imports below are fresh.
-    The companion always imports this module first after a reload (for ``compare_support``).
+    The companion always imports this module first after a reload (for ``screen_panel``).
     """
     root = __package__ or "whatif"
     for name, pkg in list(sys.modules.items()):
@@ -33,29 +35,37 @@ def _drop_stale_siblings() -> None:
 
 _drop_stale_siblings()
 
-from . import concepts, factors, labels, names, options, route, states  # noqa: E402
+from . import concepts, factors, labels, names, options, probes, route, states, wants  # noqa: E402
 from .frame_edit import EditableFrame  # noqa: E402
 from .i18n import w  # noqa: E402
-from .reasons import concept_text, template  # noqa: E402
+from .reasons import concept_text, template, why  # noqa: E402
 
 log = logging.getLogger("whatif.engine")
 
-_SUPPORTED = {"CARD_REWARD": "card_reward", "SHOP": "shop", "REST": "rest", "MAP": "map", "REWARD": "reward",
-              "TREASURE": "reward"}
+_NONCOMBAT_SELECT = ("SIMPLE_GRID", "SIMPLE_GRID_REWARDS", "DECK_UPGRADE", "DECK_TRANSFORM", "DECK_ENCHANT",
+                     "DECK_REMOVAL", "DECK_GENERIC", "CHOOSE_A_CARD")
 
 
-def compare_support(kind: str, kind_sub: int) -> str | None:
-    """Which comparison the page can offer for a screen kind name (None = Why? only)."""
-    if kind in _SUPPORTED:
-        return _SUPPORTED[kind]
+def screen_panel(kind: str, kind_sub: int, in_combat: bool) -> str | None:
+    """The overlay panel for a decision screen: route | card | event | choice, or None (no panel)."""
+    if kind == "MAP":
+        return "route"
+    if in_combat:
+        return None
+    if kind == "CARD_REWARD":
+        return "card"
+    if kind == "EVENT":
+        return "event"
+    if kind == "BUNDLE":
+        return "choice"
     if kind == "CARD_SELECT":
         try:
             from spire.schema import CardSelectSub as C
 
-            ok = {int(C.DECK_REMOVAL), int(C.DECK_UPGRADE)}
+            ok = {int(getattr(C, n)) for n in _NONCOMBAT_SELECT if hasattr(C, n)}
         except Exception:  # noqa: BLE001
-            ok = {7, 10}
-        return "card_select" if int(kind_sub) in ok else None
+            ok = {1, 2, 7, 8, 9, 10, 11, 12}
+        return "choice" if int(kind_sub) in ok else None
     return None
 
 
@@ -85,8 +95,9 @@ class Analysis:
     errors: list[str] = field(default_factory=list)
     used: list[factors.Ablation] = field(default_factory=list)  # shared ablations behind the row reasons
     drops: dict[int, list[float]] = field(default_factory=dict)  # action row -> drop per ablation
-    pick: dict[int, float] = field(default_factory=dict)  # map: TRAVEL row -> model score on the real screen
-    pick_alt: list[tuple[factors.Ablation, dict[int, float]]] = field(default_factory=list)  # map: scores per change
+    pick: dict[int, float] = field(default_factory=dict)  # map, card reward: row -> model score on the real screen
+    pick_alt: list[tuple[factors.Ablation, dict[int, float]]] = field(default_factory=list)  # the same per change
+    wants: wants.Wants | None = None  # card reward: every pool card scored in this reward
 
 
 class Engine:
@@ -101,6 +112,7 @@ class Engine:
         self.device_name = self.runner.device_name
         self._lock = threading.Lock()
         self._cache: dict[tuple[int, str], Analysis] = {}
+        self._picks: dict[tuple[int, str, str], dict] = {}
 
     # ------------------------------------------------------------------ shared
     def _load(self, ex: Any) -> Any:
@@ -121,6 +133,8 @@ class Engine:
         f = self._load(ex)
         link = self.link
         mode = options.support(link, int(f.kind), int(f.kind_sub))
+        if mode not in ("map", "card_reward"):
+            mode = None  # other screens: reasons from the model's pick only (``picks``), or the deck check
         src = EditableFrame.from_frame(link, f)
         an = Analysis(ex.seq, lang, mode, f, src)
         if mode == "map":
@@ -140,27 +154,39 @@ class Engine:
         already weigh the room, so the reasons come from those, one change (card, relic, HP, gold) at a time.
         """
         plan = route.prepare(an.src)
-        A = int(self.link.S.Table.ACTIONS)
         rows = sorted(plan.first)
-        extra = [an.src.frame()]
+        extra, used = self._pick_frames(an, rows, on_map=True)
+        n = len(plan.order)
+        evs = self.runner.evaluate([plan.frames[k].frame() for k in plan.order] + extra)
+        an.branches = route.finish(plan, evs[:n])
+        self._store_pick(an, rows, evs[n:], used)
+
+    def _pick_frames(self, an: Analysis, rows: list[int], *, adds_cards: bool = False,
+                     on_map: bool = False) -> tuple[list[Any], list[tuple[factors.Ablation, list[int]]]]:
+        """The real screen, then one copy per probe (``whatif.probes``: your cards, relics, potions, HP, gold,
+        what the deck lacks, the act's boss, the elites left)."""
+        A = int(self.link.S.Table.ACTIONS)
+        frames = [an.src.frame()]
         used: list[tuple[factors.Ablation, list[int]]] = []
         if len(rows) >= 2:
-            for ab in factors.shared_ablations([an.src], an.lang):
+            for ab in probes.for_screen(an.src, an.lang, adds_cards=adds_cards, on_map=on_map):
                 try:
                     x = an.src.copy()
                     ab.edit(x)
                     cur = [x.current_row(A, r) for r in rows]
                     if min(cur) < 0:
                         continue
-                    extra.append(x.frame())
+                    frames.append(x.frame())
                     used.append((ab, cur))
                 except Exception as e:  # noqa: BLE001 - skip a change that can't be made on this screen
-                    log.info("skipped map factor %s: %s", ab.label, e)
-        n = len(plan.order)
-        evs = self.runner.evaluate([plan.frames[k].frame() for k in plan.order] + extra)
-        an.branches = route.finish(plan, evs[:n])
-        an.pick = {r: float(evs[n].logits[r]) for r in rows}
-        an.pick_alt = [(ab, {r: float(evs[n + 1 + k].logits[c]) for r, c in zip(rows, cur)})
+                    log.info("skipped pick factor %s: %s", ab.label, e)
+        return frames, used
+
+    @staticmethod
+    def _store_pick(an: Analysis, rows: list[int], evs: list[Any], used: list[tuple[factors.Ablation, list[int]]]) -> None:
+        """``evs``: the real screen first, then one per change, as ``_pick_frames`` built them."""
+        an.pick = {r: float(evs[0].logits[r]) for r in rows}
+        an.pick_alt = [(ab, {r: float(evs[1 + k].logits[c]) for r, c in zip(rows, cur)})
                        for k, (ab, cur) in enumerate(used)]
 
     def _analyse_options(self, an: Analysis) -> None:
@@ -170,10 +196,19 @@ class Engine:
         because only each choice's best variant is explained.
         """
         link, lang = self.link, an.lang
-        an.base = states.after_room_map(an.src)
+        card = an.mode == "card_reward"
+        try:
+            an.base = states.after_room_map(an.src)
+        except states.StateError:
+            if not card:
+                raise
+            an.base = None  # e.g. the boss's card reward: the next act's map isn't known yet
+            an.errors.append(w(lang, "no_after_state"))
         an.choices = options.choices(link, an.frame, an.src, an.base, lang)
         jobs: list[tuple[options.Choice, str, EditableFrame]] = []
         for ch in an.choices:
+            if an.base is None:
+                break
             for sub, apply in ch.variants:
                 try:
                     jobs.append((ch, sub, apply(an.base.copy())))
@@ -181,14 +216,35 @@ class Engine:
                     log.info("variant %s / %s failed: %s", ch.label, sub, e)
                     if isinstance(e, states.StateError) and not ch.note:
                         ch.note = str(e)
-        need_base = not any(ch.is_ref for ch in an.choices)
+        need_base = an.base is not None and not any(ch.is_ref for ch in an.choices)
         multi = len(jobs) != len({id(ch) for ch, _, _ in jobs})
         sides = [e for _, _, e in jobs]
         extra, used = ([], [])
-        if not multi and len(sides) >= 2:
+        if not card and not multi and len(sides) >= 2:
             extra, used = factors.ablated_frames(sides, factors.shared_ablations(sides, lang))
-        frames = [e.frame() for e in sides] + ([an.base.frame()] if need_base else []) + extra
+        # card rewards: the reasons come from the model's pick on the real screen (win chances after each card
+        # sit within noise of each other on most screens), and every pool card is scored in this reward
+        pick_rows: list[int] = []
+        pick_frames: list[Any] = []
+        pick_used: list[tuple[factors.Ablation, list[int]]] = []
+        wplan = None
+        if card:
+            pick_rows = [ch.row for ch in an.choices if ch.variants]
+            pick_frames, pick_used = self._pick_frames(an, pick_rows, adds_cards=True)
+            try:
+                wplan = wants.prepare(link, an.src, [ch.row for ch in an.choices if ch.is_ref])
+            except Exception:  # noqa: BLE001 - the rest of the comparison still stands
+                log.exception("want-list failed")
+        want_frames = [x.frame() for x in wplan.frames] if wplan else []
+        frames = ([e.frame() for e in sides] + ([an.base.frame()] if need_base else []) + extra + pick_frames
+                  + want_frames)
         evs = self.runner.evaluate(frames) if frames else []
+        if card:
+            k0 = len(frames) - len(pick_frames) - len(want_frames)
+            pev = evs[k0:k0 + len(pick_frames)]
+            self._store_pick(an, pick_rows, pev, pick_used)
+            if wplan is not None:
+                an.wants = wants.finish(link, an.src, wplan, pev[0].logits, evs[k0 + len(pick_frames):])
         for (ch, sub, e), ev in zip(jobs, evs):
             cur = an.results.get(ch.row)
             if cur is None or ev.pwin > cur.pwin:
@@ -204,7 +260,7 @@ class Engine:
             d = factors.drops(evs[:len(sides)], evs[len(sides) + int(need_base):], len(sides), len(used))
             by_row = {ch.row: d[j] for j, (ch, _, _) in enumerate(jobs)}
             an.used, an.drops = used, {r: by_row[r] for r in rows}
-        elif multi and len(rows) >= 2:  # explain the best variant of every choice
+        elif not card and multi and len(rows) >= 2:  # explain the best variant of every choice
             best_sides = [an.results[r].state for r in rows]
             extra, used = factors.ablated_frames(best_sides, factors.shared_ablations(best_sides, lang))
             if used:
@@ -212,85 +268,18 @@ class Engine:
                 d = factors.drops(evs2[:len(rows)], evs2[len(rows):], len(rows), len(used))
                 an.used, an.drops = used, {r: d[j] for j, r in enumerate(rows)}
 
-    # ------------------------------------------------------------------ row reasons and summary
-    def _row_reasons(self, an: Analysis, pw: dict[int, float], labels_: dict[int, str]) -> dict[int, str]:
-        """One line per estimated row: how it stands against the best option (the best against the runner-up)."""
-        rows = [r for r in pw if r in an.drops]
-        if len(rows) < 2:
-            return {}
-        order = sorted(rows, key=lambda r: -pw[r])
-        best, second = order[0], order[1]
-        src = an.src
-        facts = {"hp": states.seat_get(src, "HP"), "max_hp": states.seat_get(src, "MAX_HP"),
-                 "gold": states.seat_get(src, "GOLD")}
-        out = {}
-        for r in rows:
-            vs = second if r == best else best
-            fs = factors.pair_factors(an.used, an.drops[r], an.drops[vs])
-            out[r] = template.row_line(an.lang, r == best, labels_[vs], pw[r] - pw[vs], fs, facts)
-        return out
-
-    def _summary(self, ex: Any, an: Analysis, pw: dict[int, float], labels_: dict[int, str]) -> str:
-        lang = an.lang
-        acts = [a for a in (ex.reply or {}).get("actions", []) if not a.get("banned")]
-        if not acts or not pw:
-            return ""
-        pick = max(acts, key=lambda a: float(a.get("prob", 0.0)))
-        prow = int(pick.get("row", -1))
-        plabel = labels_.get(prow) or labels.action_label(self.link, an.frame, prow, lang)
-        best = max(pw, key=lambda r: pw[r])
-        out = [w(lang, "sum_pick", plabel, 100 * float(pick.get("prob", 0.0)), labels_[best], 100 * pw[best])]
-        spread = max(pw.values()) - min(pw.values())
-        if len(pw) >= 2 and spread < template.SMALL_WIN:
-            out.append(w(lang, "sum_close", 100 * spread))
-        elif prow in pw and prow != best:
-            out.append(w(lang, "sum_disagree", 100 * (pw[best] - pw[prow])))
-        return " ".join(out) if lang != "zh" else "".join(out)
-
     # ------------------------------------------------------------------ Compare options
     def compare(self, ex: Any, history: Any = None, lang: str = "en", cache: bool = True) -> dict:
         t0 = time.perf_counter()
         with self._lock:
             an = self._analysis(ex, lang, cache)
         if an.mode is None:
-            raise RuntimeError("no comparison for this screen; use Why? on an option")
+            raise RuntimeError("no route or card-reward analysis for this screen")
         out: dict[str, Any] = {"rows": [], "routes": [], "notes": [], "device": self.device_name}
         if an.mode == "map":
             self._compare_map(ex, an, out)
-        else:
-            best = max((r.pwin for r in an.results.values()), default=None)
-            ref = an.ref
-            for ch in an.choices:
-                r = an.results.get(ch.row)
-                notes = []
-                if r is not None and r.sub and len(ch.variants) > 1:
-                    notes.append(w(lang, "best_variant", r.sub))
-                elif r is not None and r.sub:
-                    notes.append(r.sub)
-                if r is None and not ch.note:
-                    notes.append(w(lang, "not_estimated"))
-                if ch.note:
-                    notes.append(ch.note)
-                out["rows"].append({
-                    "row": ch.row,
-                    "pwin": r.pwin if r else None,
-                    "floors": r.floors if r else None,
-                    "vs_best": (r.pwin - best) if (r and best is not None) else None,
-                    "vs_ref": (r.pwin - ref.pwin) if (r and ref) else None,
-                    "note": "; ".join(notes),
-                })
-            pw = {r: res.pwin for r, res in an.results.items()}
-            lab = {ch.row: ch.label for ch in an.choices}
-            reasons = self._row_reasons(an, pw, lab)
-            for row in out["rows"]:
-                row["reason"] = reasons.get(row["row"], "")
-            out["summary"] = self._summary(ex, an, pw, lab)
-            out["ref_label"] = ref.label if ref else ""
-            if ref is not None and ref.row < 0:
-                out["notes"].append(w(lang, "ref_no_change", 100 * ref.pwin))
-            out["notes"].append(w(lang, "after_note"))
-            if any(ch.note == w(lang, "pickup_note") for ch in an.choices):
-                out["notes"].append(w(lang, "pickup_note"))
+        elif an.mode == "card_reward":
+            self._compare_cards(ex, an, out)
         out["ms"] = 1000 * (time.perf_counter() - t0)
         return out
 
@@ -299,19 +288,19 @@ class Engine:
         link, lang, f, src = self.link, an.lang, an.frame, an.src
         lab = {b.first_row: labels.action_label(link, f, b.first_row, lang) for b in an.branches}
         share = _softmax(an.pick)
-        alt = [(ab, _softmax(lg)) for ab, lg in an.pick_alt]
-        best = max(share, key=lambda r: share[r]) if len(share) >= 2 else None
+        best = max(an.pick, key=lambda r: an.pick[r]) if len(an.pick) >= 2 else None
         facts = {"hp": states.seat_get(src, "HP"), "max_hp": states.seat_get(src, "MAX_HP"),
                  "gold": states.seat_get(src, "GOLD")}
+        lines = why.screen_reasons(lang, an.pick, an.pick_alt, facts, "map") if best is not None else {}
         for b in an.branches:
             words = self._path_words(src, b.path, lang)
-            reason = (template.map_line(lang, b.first_row, best, share, alt, lab, facts)
-                      if best is not None and b.first_row in share else "")
+            rs = lines.get(b.first_row, [])
+            reason = " ".join(rs) if lang != "zh" else "".join(rs)
             item = {"row": b.first_row, "label": lab[b.first_row], "path": words, "nodes": list(b.path),
                     "counts": route.path_counts(link, src, b.path)}
             out["routes"].append(item)
             out["rows"].append(dict(item, pwin=None, floors=None, vs_best=None, vs_ref=None, note="",
-                                    share=share.get(b.first_row), reason=reason))
+                                    share=share.get(b.first_row), reason=reason, reasons=rs))
         out["mode"] = "map"
         out["map"] = route.map_view(link, src)
         out["ref_label"] = ""
@@ -328,88 +317,118 @@ class Engine:
                 out["summary"] = w(lang, "sum_map_one", lab[prow], prob)
         out["notes"].append(w(lang, "map_note"))
 
+    def _row_notes(self, an: Analysis, ch: options.Choice, r: Result | None) -> list[str]:
+        notes = []
+        if r is not None and r.sub and len(ch.variants) > 1:
+            notes.append(w(an.lang, "best_variant", r.sub))
+        elif r is not None and r.sub:
+            notes.append(r.sub)
+        if r is None and not ch.note and an.base is not None:
+            notes.append(w(an.lang, "not_estimated"))
+        if ch.note:
+            notes.append(ch.note)
+        return notes
+
+    def _compare_cards(self, ex: Any, an: Analysis, out: dict) -> None:
+        """Card reward: the model's pick and what moves it, each offer's rank among every card the reward could
+        offer, win chances after each choice (when the next map is known), and what the deck wants."""
+        lang, src = an.lang, an.src
+        lab = {ch.row: ch.label for ch in an.choices}
+        share = _softmax(an.pick) if an.pick else {}
+        best = max(an.pick, key=lambda r: an.pick[r]) if len(an.pick) >= 2 else None
+        facts = {"hp": states.seat_get(src, "HP"), "max_hp": states.seat_get(src, "MAX_HP"),
+                 "gold": states.seat_get(src, "GOLD")}
+        top = max((r.pwin for r in an.results.values()), default=None)
+        ref, W = an.ref, an.wants
+        offered = {}
+        for row, (cid, lvl) in probes.offered_cards(src, list(an.pick)).items():
+            ft = concepts.feat(self.link, cid, lvl)
+            offered[row] = set(ft.amounts) if ft else set()
+        wanted, unwanted = wants.groups(self.link, W) if W is not None else ([], [])
+        lines = (why.screen_reasons(lang, an.pick, an.pick_alt, facts, "card", offered=offered,
+                                    wanted={g["concept"] for g in wanted}, unwanted={g["concept"] for g in unwanted})
+                 if best is not None else {})
+        for ch in an.choices:
+            r = an.results.get(ch.row)
+            rank = W.rank(W.offered[ch.row]) if W is not None and ch.row in W.offered else None
+            rs = lines.get(ch.row, [])
+            reason = " ".join(rs) if lang != "zh" else "".join(rs)
+            out["rows"].append({
+                "row": ch.row, "label": ch.label,
+                "pwin": r.pwin if r else None, "floors": r.floors if r else None,
+                "vs_best": (r.pwin - top) if (r and top is not None) else None,
+                "vs_ref": (r.pwin - ref.pwin) if (r and ref) else None,
+                "note": "; ".join(self._row_notes(an, ch, r)),
+                "share": share.get(ch.row), "rank": rank, "rank_of": W.n if W is not None else None,
+                "reason": reason, "reasons": rs,
+            })
+        out["mode"] = "card_reward"
+        out["ref_label"] = ref.label if ref else ""
+        out["summary"] = self._card_summary(ex, an, share, lab)
+        out["wants"] = self._wants_view(an) if W is not None else None
+        out["notes"] += an.errors
+        out["notes"].append(w(lang, "card_note"))
+        if an.results:
+            out["notes"].append(w(lang, "after_note"))
+
+    def _offer_name(self, an: Analysis, row: int) -> str:
+        cid, lvl = an.wants.offered_ids[row]
+        return names.card(self.link, cid, lvl, an.lang)
+
+    def _card_summary(self, ex: Any, an: Analysis, share: dict[int, float], lab: dict[int, str]) -> str:
+        lang, W = an.lang, an.wants
+        acts = [a for a in (ex.reply or {}).get("actions", []) if not a.get("banned") and int(a.get("row", -1)) in share]
+        if not acts:
+            return ""
+        pick = max(acts, key=lambda a: float(a.get("prob", 0.0)))
+        prow = int(pick["row"])
+        out = [w(lang, "sum_pick_only", lab.get(prow, "?"), 100 * float(pick.get("prob", 0.0)))]
+        if W is not None:
+            if prow in W.offered:
+                out.append(w(lang, "sum_rank", self._offer_name(an, prow), W.rank(W.offered[prow]), W.n))
+            elif W.offered:
+                b = max(W.offered, key=lambda r: W.offered[r])
+                out.append(w(lang, "sum_rank_best", self._offer_name(an, b), W.rank(W.offered[b]), W.n))
+            if W.ref_skip:
+                out.append(w(lang, "sum_bar", W.n_beat, W.n))
+        pw = {r: res.pwin for r, res in an.results.items()}
+        if len(pw) >= 2:
+            spread = max(pw.values()) - min(pw.values())
+            hi = max(pw, key=lambda r: pw[r])
+            if spread < template.SMALL_WIN:
+                out.append(w(lang, "sum_close_card", 100 * spread))
+            elif hi != prow and prow in pw:
+                out.append(w(lang, "sum_win_other", lab.get(hi, "?"), 100 * (pw[hi] - pw[prow])))
+        return " ".join(out) if lang != "zh" else "".join(out)
+
+    def _wants_view(self, an: Analysis) -> dict:
+        W, link, lang = an.wants, self.link, an.lang
+        offered = {cid for cid, _ in W.offered_ids.values()}
+
+        def item(cid: int, s: float) -> dict:
+            return {"name": names.card(link, cid, 0, lang), "score": s, "rarity": W.rarity.get(cid, ""),
+                    "offered": cid in offered}
+
+        def nm(cids: list[int]) -> str:
+            return ("、" if lang == "zh" else ", ").join(names.card(link, c, 0, lang) for c in cids)
+
+        def kinds(gs: list[dict], key: str) -> str:
+            items = [w(lang, "want_item", _bare(concept_text.name(g["concept"], lang)), nm(g[key])) for g in gs]
+            return ("；" if lang == "zh" else "; ").join(items)
+
+        wanted, unwanted = wants.groups(link, W)
+        lines = ([w(lang, "want_group", kinds(wanted, "best"))] if wanted else []) +                 ([w(lang, "unwant_group", kinds(unwanted, "worst"))] if unwanted else [])
+        offers = [{"row": r, "name": names.card(link, cid, lvl, lang), "rank": W.rank(W.offered[r]),
+                   "score": W.offered[r]} for r, (cid, lvl) in W.offered_ids.items()]
+        return {"n": W.n, "n_beat": W.n_beat if W.ref_skip else None, "ref_skip": W.ref_skip,
+                "top": [item(c, s) for c, s in W.pool[:10]], "bottom": [item(c, s) for c, s in W.pool[-5:]][::-1],
+                "offers": sorted(offers, key=lambda o: o["rank"]), "lines": lines,
+                "note": w(lang, "wants_note" if W.ref_skip else "wants_note_noskip")}
+
     def _path_words(self, e: EditableFrame, path: list[int], lang: str) -> list[str]:
         S = self.link.S
         types = e.tab(S.Table.MAP_NODES)[:, int(S.MapNodeCol.POINT_TYPE)]
         return [w(lang, self.link.vname("enum:MapPointType", int(types[n]))) for n in path]
-
-    # ------------------------------------------------------------------ Why?
-    def why(self, ex: Any, history: Any = None, option: int = 0, versus: int | None = None,
-            settings: Any = None, cache: bool = True) -> dict:
-        lang = str(settings.get("language")) if settings is not None else "en"
-        t0 = time.perf_counter()
-        with self._lock:
-            an = self._analysis(ex, lang, cache)
-            f, link = an.frame, self.link
-            n_act = int(f.n_actions)
-            if not 0 <= option < n_act:
-                raise RuntimeError("unknown option")
-            extras: list[str] = []
-            rb: Result | None = None
-            if an.mode not in (None, "map") and option in an.results:
-                if versus is not None:
-                    rb = an.results.get(versus)
-                else:
-                    others = [r for r in an.results.values() if r.row != option]
-                    if others:
-                        rb = max(others, key=lambda r: r.pwin)
-                    elif an.ref is not None and an.ref.row != option:
-                        rb = an.ref
-            if rb is not None:  # both options have a made-up "after" state: compare win chances
-                ra = an.results[option]
-                abl = factors.shared_ablations([ra.state, rb.state], lang)
-                gap, va, vb, facs = factors.after_state(self.runner, ra.state, rb.state, abl)
-                opt_label, vs_label = _with_sub(ra), _with_sub(rb)
-                unit, vs_row = "win", rb.row
-                for ch in an.choices:
-                    if ch.row in (ra.row, rb.row) and ch.note:
-                        extras.append(_sentence(ch.note, lang))
-            else:
-                if versus is None:  # the mod's own top choice other than this one (no extra GPU call)
-                    probs = {int(a.get("row", -1)): float(a.get("prob", 0.0)) for a in (ex.reply or {}).get("actions", [])
-                             if not a.get("banned")}
-                    cand = [r for r in range(n_act) if r != option]
-                    if not cand:
-                        raise RuntimeError("this screen has only one option")
-                    versus = max(cand, key=lambda r: probs.get(r, -1.0))
-                if not 0 <= versus < n_act or versus == option:
-                    raise RuntimeError("pick a different option to compare with")
-                abl = self._score_ablations(an, option, versus, lang)
-                gap, facs = factors.score(self.runner, an.src, option, versus, abl)
-                va = vb = None
-                opt_label = labels.action_label(link, f, option, lang)
-                vs_label = labels.action_label(link, f, versus, lang)
-                unit, vs_row = "score", versus
-                if an.mode == "map":
-                    extras += self._route_extras(an, option, versus, lang)
-            in_combat = bool(f.gvals[int(link.S.G.IN_COMBAT)])
-            concept_rows: list[dict] = []
-            if not in_combat:
-                try:
-                    if rb is not None:
-                        concept_rows = self._concepts_after(an, an.results[option], rb, opt_label, vs_label, lang)
-                    else:
-                        concept_rows = self._concepts_score(an, option, vs_row, opt_label, vs_label, lang)
-                except Exception:  # noqa: BLE001 - the factors and the reason still stand
-                    log.exception("concept tests failed")
-        src = an.src
-        facts = {
-            "option": opt_label, "versus": vs_label, "unit": unit, "gap": gap,
-            "option_value": va, "versus_value": vb,
-            "hp": states.seat_get(src, "HP"), "max_hp": states.seat_get(src, "MAX_HP"),
-            "gold": states.seat_get(src, "GOLD"),
-            "factors": [{"label": x.label, "effect": x.effect, "kind": x.kind} for x in facs],
-            "extras": extras,
-        }
-        text = template.render(facts, lang)
-        return {
-            "option": {"row": option, "label": opt_label}, "versus": {"row": vs_row, "label": vs_label},
-            "gap": gap, "gap_unit": unit, "option_value": va, "versus_value": vb,
-            "factors": [{"label": x.display, "effect": x.effect} for x in facs],
-            "reason": text,
-            "concepts": concept_rows,
-            "ms": 1000 * (time.perf_counter() - t0),
-        }
 
     # ------------------------------------------------------------------ concepts (game terms)
     def _member_words(self, base: EditableFrame, key: str, lang: str) -> str:
@@ -420,28 +439,53 @@ class Engine:
             words.append("…")
         return ("、" if lang == "zh" else ", ").join(words)
 
-    def _concept_rows(self, base: EditableFrame, effs: list[tuple[Any, float, float]], unit: str, opt: str, vs: str,
-                      lang: str) -> list[dict]:
-        out = []
-        for test, g0, g1 in concept_text.pick(effs, unit):
-            ex = concepts.example_name(self.link, test.example, lang)
-            sentence = concept_text.gap_sentence(opt, vs, g0, g1, test.kind, test.concept, ex, test.n_cards,
-                                                 self._member_words(base, test.concept, lang), unit, lang)
-            out.append({"concept": test.concept, "kind": test.kind, "label": concept_text.short(test.concept, lang),
-                        "gap": g1, "delta": g1 - g0, "text": sentence})
+    # ------------------------------------------------------------------ event and card choices
+    def picks(self, ex: Any, lang: str = "en", screen: str = "event") -> dict:
+        """Every option's share of the model's pick, and the single change (a deck card group, relic, potion, HP,
+        gold) that moves it most: the same reasons as the map and card rewards, for any choice screen."""
+        t0 = time.perf_counter()
+        key = (ex.seq, lang, screen)
+        if key in self._picks:
+            return self._picks[key]
+        with self._lock:
+            f = self._load(ex)
+            V = self.link.S.Verb
+            acts = f.table(self.link.S.Table.ACTIONS)
+            potion = {int(V.USE_POTION), int(V.DISCARD_POTION)}
+            rows = sorted({int(a["row"]) for a in (ex.reply or {}).get("actions", [])
+                           if not a.get("banned") and 0 <= int(a.get("row", -1)) < len(acts)
+                           and int(acts[int(a["row"])][self.link.S.ActionCol.VERB]) not in potion})
+            if not rows:
+                raise RuntimeError("no options on this screen")
+            src = EditableFrame.from_frame(self.link, f)
+            an = Analysis(ex.seq, lang, None, f, src)
+            frames, used = self._pick_frames(an, rows)
+            evs = self.runner.evaluate(frames)
+            self._store_pick(an, rows, evs, used)
+        share = _softmax(an.pick)
+        best = max(an.pick, key=lambda r: an.pick[r]) if len(an.pick) >= 2 else None
+        facts = {"hp": states.seat_get(src, "HP"), "max_hp": states.seat_get(src, "MAX_HP"),
+                 "gold": states.seat_get(src, "GOLD")}
+        lab = {r: labels.action_label(self.link, f, r, lang) for r in rows}
+        sep = "" if lang == "zh" else " "
+        lines = why.screen_reasons(lang, an.pick, an.pick_alt, facts, screen) if best is not None else {}
+        out_rows = []
+        for r in rows:
+            rs = lines.get(r, [])
+            out_rows.append({"row": r, "label": lab[r], "share": share.get(r), "reason": sep.join(rs), "reasons": rs})
+        out_rows.sort(key=lambda x: -(x["share"] or 0.0))
+        prob = {int(a["row"]): float(a.get("prob", 0.0)) for a in (ex.reply or {}).get("actions", [])
+                if not a.get("banned") and int(a.get("row", -1)) in lab}
+        prow = max(prob, key=lambda r: prob[r]) if prob else (best if best is not None else rows[0])
+        tot = sum(prob.values()) or 1.0
+        prob = {r: p / tot for r, p in prob.items()}  # among the options shown (no potions)
+        out = {"mode": "picks", "screen": screen, "rows": out_rows, "pick_row": prow,
+               "title": labels.event_title(self.link, f, lang) if screen == "event" else "",
+               "summary": w(lang, "sum_pick_only", lab.get(prow, "?"), 100 * prob.get(prow, 0.0)) if prob else "",
+               "ms": 1000 * (time.perf_counter() - t0)}
+        self._picks = {k: v for k, v in self._picks.items() if k[0] >= ex.seq - 3}
+        self._picks[key] = out
         return out
-
-    def _concepts_after(self, an: Analysis, ra: Result, rb: Result, opt: str, vs: str, lang: str) -> list[dict]:
-        base = an.base if an.base is not None else states.after_room_map(an.src)
-        tests = concepts.tests_for(base)
-        b, effs = concepts.run_after_states(self.runner, [ra.state, rb.state], tests)
-        g0 = b[0] - b[1]
-        return self._concept_rows(base, [(e.test, g0, e.values[0] - e.values[1]) for e in effs], "win", opt, vs, lang)
-
-    def _concepts_score(self, an: Analysis, a: int, b: int, opt: str, vs: str, lang: str) -> list[dict]:
-        tests = concepts.tests_for(an.src)
-        g0, effs = concepts.run_scores(self.runner, an.src, a, b, tests)
-        return self._concept_rows(an.src, [(e.test, g0, e.values[0]) for e in effs], "score", opt, vs, lang)
 
     # ------------------------------------------------------------------ Deck check
     def deck(self, ex: Any, lang: str = "en") -> dict:
@@ -475,52 +519,9 @@ class Engine:
                 "concepts": rows, "relies": relies, "wants": wants, "note": w(lang, "deck_note"),
                 "ms": 1000 * (time.perf_counter() - t0)}
 
-    def _score_ablations(self, an: Analysis, a: int, b: int, lang: str) -> list[factors.Ablation]:
-        S = self.link.S
-        f, src = an.frame, an.src
-        acts = src.tab(S.Table.ACTIONS)
-        A = S.ActionCol
-        keep_cards: set[int] = set()
-        keep_card_rows: set[int] = set()
-        keep_potions: set[int] = set()
-        keep_relics: set[int] = set()
-        for r in (a, b):
-            st, sr = int(acts[r, int(A.SRC_TABLE)]), int(acts[r, int(A.SRC_ROW)])
-            if st == int(S.Table.CARDS) and sr >= 0:
-                keep_card_rows.add(sr)
-                keep_cards.add(int(src.tab(S.Table.CARDS)[sr, int(S.CardCol.CARD_ID)]))
-            elif st == int(S.Table.POTIONS) and sr >= 0:
-                keep_potions.add(int(src.tab(S.Table.POTIONS)[sr, int(S.PotionCol.POTION_ID)]))
-            elif st == int(S.Table.RELICS) and sr >= 0:
-                keep_relics.add(int(src.tab(S.Table.RELICS)[sr, int(S.RelicCol.RELIC_ID)]))
-            elif st == int(S.Table.OPTIONS) and sr >= 0:
-                o = src.tab(S.Table.OPTIONS)[sr]
-                rt, rr = int(o[int(S.OptionCol.REF_TABLE)]), int(o[int(S.OptionCol.REF_ROW)])
-                if rt == int(S.Table.CARDS) and rr >= 0:
-                    keep_cards.add(int(src.tab(S.Table.CARDS)[rr, int(S.CardCol.CARD_ID)]))
-                elif rt == int(S.Table.RELICS) and rr >= 0:
-                    keep_relics.add(int(src.tab(S.Table.RELICS)[rr, int(S.RelicCol.RELIC_ID)]))
-                elif rt == int(S.Table.POTIONS) and rr >= 0:
-                    keep_potions.add(int(src.tab(S.Table.POTIONS)[rr, int(S.PotionCol.POTION_ID)]))
-        if bool(f.gvals[int(S.G.IN_COMBAT)]):
-            out = factors.hand_ablations(src, lang, keep_card_rows)
-            out += factors.shared_ablations([src], lang, deck=False, gold=False, keep_relics=keep_relics,
-                                            keep_potions=keep_potions)
-            return out
-        return factors.shared_ablations([src], lang, keep_cards=keep_cards, keep_relics=keep_relics,
-                                        keep_potions=keep_potions)
-
-    def _route_extras(self, an: Analysis, a: int, b: int, lang: str) -> list[str]:
-        by_row = {br.first_row: br for br in an.branches}
-        if a not in by_row or b not in by_row:
-            return []
-        f = an.frame
-
-        def desc(br: route.Branch) -> str:
-            return " → ".join(self._path_words(an.src, br.path, lang))
-
-        return [w(lang, "route_extra", labels.action_label(self.link, f, a, lang), desc(by_row[a]),
-                  labels.action_label(self.link, f, b, lang), desc(by_row[b]))]
+def _bare(name: str) -> str:
+    """A concept name without its explanation in brackets: "AoE cards (hit all enemies)" -> "AoE cards"."""
+    return re.sub(r"\s*[(（].*?[)）]", "", name).strip() or name
 
 
 def _softmax(scores: dict[int, float]) -> dict[int, float]:
@@ -532,13 +533,3 @@ def _softmax(scores: dict[int, float]) -> dict[int, float]:
     return {r: v / tot for r, v in ex.items()}
 
 
-def _with_sub(r: Result) -> str:
-    return f"{r.label} ({r.sub})" if r.sub else r.label
-
-
-def _sentence(s: str, lang: str) -> str:
-    s = s.strip()
-    if not s:
-        return s
-    s = s[:1].upper() + s[1:]
-    return s if s[-1] in ".。!?" else s + ("。" if lang == "zh" else ".")

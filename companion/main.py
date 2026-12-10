@@ -1,13 +1,16 @@
-"""SpireAdvisor What-If companion: entry point.
+"""SpireAdvisor Companion: entry point.
 
-Starts the mod's own server on a side port, sits between the mod and that server as a
-transparent proxy, and serves a local page with what-if comparisons and "Why?" reasons.
+Starts the mod's own server on a side port and sits between the mod and that server as a transparent proxy.
+From the decisions it sees, it draws an overlay on top of the game: the route plan on the map, the reasons for
+card rewards, events and card choices, and a deck check when the deck view is opened (``auto``, ``overlay``;
+our bridge mod says which screens are open, ``bridge``). A local page holds the settings.
+The game and the companion start in any order (``takeover``); the companion never opens the game and keeps
+running when the game closes, so a reopened game uses it again.
 """
 from __future__ import annotations
 
 import argparse
 import logging
-import os
 import subprocess
 import sys
 import threading
@@ -16,11 +19,14 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
-from . import paths, wire
+from . import paths, takeover, wire
+from .auto import Auto
+from .bridge import Bridge
 from .modserver import ModServer
 from .proxy import Proxy
+from .overlay import Overlay, blocks
+from .gamelog import GameLog, move_old_runs
 from .recorder import Exchange, Recorder
-from .runlog import RunLog, list_runs
 from .settings import Settings
 from .web import WebServer
 
@@ -29,48 +35,6 @@ GAME_EXE = "SlayTheSpire2.exe"
 # SpireAdvisor versions this companion was tested with; others get a warning on the page (a mod update
 # can change the frame format, which may make Compare / Why? fail; the advice in the game is unaffected).
 TESTED_MOD_VERSIONS = ("1.7.4",)
-
-
-class PageTabs:
-    """Which page tabs are open: each tab polls with its own id and says goodbye when it closes.
-
-    "All closed": the last open tab said goodbye and nothing polled for a short spell after it (so a reload,
-    which says goodbye and then polls as a new tab, doesn't count), or every tab has gone silent (a lost
-    goodbye or a crash). Background tabs still poll at least once a minute, so SILENT is well above that.
-    """
-
-    GRACE = 10.0  # s
-    SILENT = 150.0  # s
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._seen: dict[str, float] = {}
-        self._last_left: float | None = None
-
-    def seen(self, tab: str | None, now: float | None = None) -> None:
-        if tab:
-            with self._lock:
-                if tab not in self._seen:
-                    log.info("page tab %s opened (%d open)", tab, len(self._seen) + 1)
-                self._seen[tab] = time.time() if now is None else now
-                self._last_left = None
-
-    def bye(self, tab: str | None, now: float | None = None) -> None:
-        now = time.time() if now is None else now
-        with self._lock:
-            self._seen.pop(tab or "", None)
-            log.info("page tab %s closed (%d open)", tab, len(self._seen))
-            if not self._seen:
-                self._last_left = now
-
-    def all_closed(self, now: float | None = None) -> bool:
-        now = time.time() if now is None else now
-        with self._lock:
-            if any(now - t <= self.SILENT for t in self._seen.values()):
-                return False
-            if self._seen:  # tabs that never said goodbye but stopped polling
-                return True
-            return self._last_left is not None and now - self._last_left > self.GRACE
 
 
 class GameIdle:
@@ -110,19 +74,18 @@ class App:
         self._code_stamp: tuple | None = None
         self._preloading = False
         self._state_cache: tuple[tuple[int, str], dict] | None = None
-        # start-up progress shown on the page: close_game | starting | ready | error
+        # start-up progress shown on the page: starting | takeover | ready | error
         self.status = "starting"
+        self.with_game = False  # started by the game (its bridge mod): stops when the game closes
+        self.url = ""  # the settings page
         self.status_detail = ""
         self.quit = threading.Event()  # set by the page's stop button
-        self.tabs = PageTabs()
-        self.stop_at: float | None = None  # when the companion will stop because the game isn't running
-        # The page was closed (or stopped) while the game runs: the model is released, but the relay and the
-        # mod's server keep serving the game until it closes. Opening the page again leaves this mode.
-        self.detached = False
-        self.runlog: RunLog | None = None
-        self.job: Job | None = None  # one background analysis at a time (run review, lessons)
-        self.last_use = 0.0  # last review / lessons / deck request: counts as use for the idle stop
-        self._run_info: dict[tuple[str, int], dict] = {}
+        self.stop_at: float | None = None  # when the companion will stop because nothing uses it
+        self.last_use = 0.0  # last time the page was open: counts as use for the idle stop
+        self.bridge: Bridge | None = None
+        self.auto: Auto | None = None
+        self.overlay: Overlay | None = None
+        self.gamelog: GameLog | None = None
         try:
             from whatif.modlink import ModLink
 
@@ -197,15 +160,16 @@ class App:
                 self._state_cache = None
                 self.engine = None
                 self.engine_error = ""
+                if self.auto is not None:
+                    self.auto.forget()
             self._code_stamp = stamp
 
     # ------------------------------------------------------------------ API
-    def detach(self, why: str) -> None:
-        """The page is gone but the game runs: release the model, keep the relay for the game."""
-        self.detached = True
-        say(f"{why} The game is running, so the mod's server keeps serving it until the game closes; "
-            "only the what-if model is released from the GPU.")
+    def release_model(self) -> None:
+        """Free the GPU while the game is closed; the model loads again with the next decision."""
         with self._engine_lock:
+            if self.engine is None:
+                return
             self.engine = None
         import gc
 
@@ -213,31 +177,18 @@ class App:
         torch = sys.modules.get("torch")
         if torch is not None and torch.cuda.is_available():
             torch.cuda.empty_cache()
-            log.info("model released; GPU memory still held by the companion: %.0f MB",
-                     torch.cuda.memory_reserved() / 2**20)
-
-    def attach(self) -> None:
-        self.detached = False
-        self.quit.clear()
-        say("The page is open again; loading the model.")
+        say("The game has been closed for a while; the model is released from the GPU until it returns.")
 
     def should_stop(self) -> str:
-        """Why the page part should stop ("" = keep going): the page's stop button or the last tab closed."""
-        if self.quit.is_set():
-            return "Stopped from the page."
-        if self.settings.get("stop_when_page_closed") and self.tabs.all_closed():
-            return "The page was closed."
-        return ""
+        """Why the companion should stop ("" = keep going): the page's stop button."""
+        return "Stopped from the page." if self.quit.is_set() else ""
 
-    def api_bye(self, body: dict) -> dict:
-        self.tabs.bye(str(body.get("tab") or ""))
-        return {"ok": True}
+    def in_use(self) -> bool:
+        """The settings page was open in the last few minutes."""
+        return time.time() - self.last_use < 300
 
     def api_state(self, query: dict | None = None) -> dict:
-        tab = (query or {}).get("tab")
-        self.tabs.seen(tab)
-        if tab and self.detached:
-            self.attach()
+        self.last_use = time.time()
         lang = str(self.settings.get("language"))
         if self._engine_lock.acquire(blocking=False):  # skip the check while an analysis is running
             try:
@@ -257,17 +208,45 @@ class App:
                 "exchanges": self.recorder.n_exchanges,
                 "recording": self.recorder.recording,
                 "recording_file": str(self.recorder.file_path or ""),
+                "logs_dir": str(self.gamelog.folder) if self.gamelog is not None else "",
                 "labels_error": self.link_error,
                 "engine": self._engine_status(),
                 "engine_device": getattr(self.engine, "device_name", ""),
+                "with_game": self.with_game,
             },
             "settings": self.settings.public(),
             "decision": None,
+            "overlay": self._overlay_status(),
+            "panel": [],
         }
+        if self.auto is not None:
+            try:
+                out["panel"] = blocks(self.auto.panel(), self.settings)
+            except Exception as e:  # noqa: BLE001
+                out["panel"] = [{"t": "text", "text": f"{type(e).__name__}: {e}", "style": "muted"}]
         ex = self.recorder.latest()
         if ex is not None:
             out["decision"] = self._decision(ex, lang)
         return out
+
+    def _overlay_status(self) -> dict:
+        b, o, a = self.bridge, self.overlay, self.auto
+        return {
+            "bridge": bool(b is not None and b.alive),
+            "bridge_ever": bool(b is not None and b.messages > 0),
+            "screens": sorted(b.open_screens()) if b is not None else [],
+            "shown": bool(o is not None and o.shown),
+            "error": (o.error if o is not None else "") or "",
+            "busy": (a.busy[0] if (a is not None and a.busy) else ""),
+        }
+
+    def brief(self) -> dict:
+        """What the overlay's header shows (cheap: asked several times a second)."""
+        b = self.bridge
+        return {"status": self.status, "detail": self.status_detail, "mod_version": self.inst.version,
+                "engine": self._engine_status(), "device": getattr(self.engine, "device_name", ""),
+                "model": getattr(getattr(self.engine, "runner", None), "model_file", "") or "",
+                "bridge": bool(b is not None and b.alive)}
 
     def _engine_status(self) -> str:
         """ready (model on the GPU) | loading | not loaded | error: ..."""
@@ -314,32 +293,13 @@ class App:
                     pass
             dec["options"].append({"row": row, "label": label, "prob": a.get("prob", 0.0)})
         try:
-            from whatif.engine import compare_support
+            from whatif.engine import screen_panel
 
-            dec["compare"] = compare_support(dec.get("kind", ""), dec.get("kind_sub", 0))
+            dec["panel"] = screen_panel(dec.get("kind", ""), dec.get("kind_sub", 0), bool(dec.get("in_combat")))
         except Exception:
-            dec["compare"] = None
+            dec["panel"] = None
         self._state_cache = (key, dec)
         return dec
-
-    def _exchange_for(self, body: dict) -> Exchange:
-        ex = self.recorder.latest()
-        if ex is None:
-            raise RuntimeError("no decision seen yet")
-        seq = body.get("seq")
-        if seq is not None and int(seq) != ex.seq:
-            raise RuntimeError("the game has moved on; refresh and try again")
-        return ex
-
-    def api_compare(self, body: dict) -> dict:
-        ex = self._exchange_for(body)
-        return self.get_engine().compare(ex, self.recorder.history(ex.game), lang=str(self.settings.get("language")))
-
-    def api_why(self, body: dict) -> dict:
-        ex = self._exchange_for(body)
-        return self.get_engine().why(ex, self.recorder.history(ex.game), option=int(body["row"]),
-                                     versus=(int(body["versus"]) if body.get("versus") is not None else None),
-                                     settings=self.settings)
 
     def api_quit(self, body: dict) -> dict:
         log.info("stop requested from the page")
@@ -350,170 +310,17 @@ class App:
         return self.settings.public()
 
     def api_settings_post(self, body: dict) -> dict:
-        pub = self.settings.update(body)
-        self.recorder.set_recording(bool(pub.get("record")), paths.project_dir() / "recordings")
-        if self.runlog is not None:
-            self.runlog.set_enabled(bool(pub.get("review_log")))
+        return self.change_settings(body)
+
+    def change_settings(self, changes: dict) -> dict:
+        """From the page or the overlay's own settings."""
+        pub = self.settings.update(changes)
+        if self.gamelog is not None and "logs_keep" in changes:
+            self.gamelog.set_keep(int(pub["logs_keep"]))
         self._state_cache = None
+        if self.auto is not None:
+            self.auto.poke()
         return pub
-
-    # ------------------------------------------------------------------ deck check, run review, lessons
-    def in_use(self) -> bool:
-        """A review or lessons job runs, or the page asked for one in the last few minutes."""
-        return (self.job is not None and self.job.status == "running") or time.time() - self.last_use < 300
-
-    def api_deck(self, body: dict) -> dict:
-        self.last_use = time.time()
-        ex = self._exchange_for(body)
-        return self.get_engine().deck(ex, lang=str(self.settings.get("language")))
-
-    def _run_summary(self, p: Path) -> dict:
-        key = (p.name, p.stat().st_size)
-        if key not in self._run_info:
-            info: dict[str, Any] = {}
-            try:
-                from companion.recorder import read_recording
-                from whatif import labels
-
-                last = None
-                n = 0
-                for ex in read_recording(p):
-                    n += 1
-                    if ex.frame:
-                        last = ex
-                if last is not None and self.link is not None:
-                    info = labels.summary(self.link, self.link.parse(last.frame), str(self.settings.get("language")))
-                info["n"] = n
-            except Exception as e:  # noqa: BLE001
-                info = {"error": f"{type(e).__name__}: {e}"}
-            self._run_info = {k: v for k, v in self._run_info.items() if k[0] != p.name}
-            self._run_info[key] = info
-        return self._run_info[key]
-
-    def api_runs(self, query: dict | None = None) -> dict:
-        self.last_use = time.time()
-        out = []
-        from whatif import review as _rv  # noqa: F401  (fails early if the what-if code is broken)
-
-        for p in list_runs()[:40]:
-            st = p.stat()
-            s = self._run_summary(p)
-            out.append({"file": p.name, "time": _run_start(p) or st.st_mtime, "size": st.st_size, "character": s.get("character"),
-                        "act": s.get("act"), "floor": s.get("floor"), "n": s.get("n"), "error": s.get("error"),
-                        "reviewed": _review_path(p.name, str(self.settings.get("language"))).is_file()})
-        return {"runs": out, "logging": bool(self.settings.get("review_log"))}
-
-    def _start_job(self, kind: str, fn: Any) -> dict:
-        if self.job is not None and self.job.status == "running":
-            raise RuntimeError("another analysis is still running")
-        job = Job(kind)
-        self.job = job
-
-        def run() -> None:
-            try:
-                job.result = fn(job)
-                job.status = "done"
-            except Exception as e:  # noqa: BLE001
-                log.exception("%s failed", kind)
-                job.error, job.status = f"{type(e).__name__}: {e}", "error"
-
-        threading.Thread(target=run, name=kind, daemon=True).start()
-        return job.public()
-
-    def api_review(self, body: dict) -> dict:
-        self.last_use = time.time()
-        name = str(body.get("file") or "")
-        path = next((p for p in list_runs() if p.name == name), None)
-        if path is None:
-            raise RuntimeError("unknown run")
-        lang = str(self.settings.get("language"))
-        cached = _review_path(name, lang)
-        if cached.is_file() and not body.get("again"):
-            import json
-
-            try:
-                res = json.loads(cached.read_text(encoding="utf-8"))
-                if res.get("size") == path.stat().st_size:
-                    return {"kind": "review", "status": "done", "result": res}
-            except (OSError, ValueError):
-                pass
-
-        def work(job: Job) -> dict:
-            import json
-
-            from whatif import review
-
-            size = path.stat().st_size
-            res = review.review(self.get_engine(), path, lang, progress=job.step)
-            res["size"] = size
-            cached.parent.mkdir(parents=True, exist_ok=True)
-            cached.write_text(json.dumps(res, ensure_ascii=False), encoding="utf-8")
-            return res
-
-        return self._start_job("review", work)
-
-    def api_job(self, query: dict | None = None) -> dict:
-        if self.job is not None and self.job.status == "running":
-            self.last_use = time.time()
-        return self.job.public() if self.job is not None else {"status": "none"}
-
-    def api_lessons_get(self, query: dict | None = None) -> dict:
-        self.last_use = time.time()
-        from whatif import lessons
-
-        files = list_runs() + sorted((paths.project_dir() / "recordings").glob("*.sarec"))
-        return {"lessons": lessons.load_all(), "n_files": len(files)}
-
-    def api_lessons_build(self, body: dict) -> dict:
-        self.last_use = time.time()
-        lang = str(self.settings.get("language"))
-        character = body.get("character") or None
-
-        def work(job: Job) -> dict:
-            from whatif import lessons
-
-            files = list_runs() + sorted((paths.project_dir() / "recordings").glob("*.sarec"))
-            res = lessons.build(self.get_engine(), files, character, lang,
-                                progress=lambda stage, i, n: job.step(i, n, stage))
-            lessons.save(res)
-            return res
-
-        return self._start_job("lessons", work)
-
-
-def _run_start(p: Path) -> float | None:
-    """When a run log was started (its file name begins with YYYYmmdd-HHMMSS)."""
-    try:
-        return time.mktime(time.strptime(p.name[:15], "%Y%m%d-%H%M%S"))
-    except ValueError:
-        return None
-
-
-def _review_path(name: str, lang: str) -> Path:
-    return paths.companion_data_dir() / "reviews" / f"{name}.{lang}.json"
-
-
-class Job:
-    def __init__(self, kind: str) -> None:
-        self.kind = kind
-        self.status = "running"
-        self.done = 0
-        self.total = 0
-        self.stage = ""
-        self.result: Any = None
-        self.error = ""
-        self.started = time.time()
-
-    def step(self, done: int, total: int, stage: str = "") -> None:
-        self.done, self.total, self.stage = done, total, stage
-
-    def public(self) -> dict:
-        out = {"kind": self.kind, "status": self.status, "done": self.done, "total": self.total, "stage": self.stage,
-               "seconds": time.time() - self.started, "error": self.error}
-        if self.status == "done":
-            out["result"] = self.result
-        return out
-
 
 def _code_stamp() -> tuple:
     """Modification times of the what-if code (whatif/**/*.py)."""
@@ -529,6 +336,15 @@ def _forget_whatif_modules() -> None:
     for name in [n for n in sys.modules if n.startswith("whatif.")]:
         if name != "whatif.modlink":
             del sys.modules[name]
+
+
+def _closed_long_enough(gone_since: float, bridge: Any, now: float | None = None) -> bool:
+    """For a companion the game started: has the game been gone long enough to stop? Right away when the game
+    said goodbye (it closed normally), otherwise (a crash, an old bridge) after 15 s."""
+    now = time.time() if now is None else now
+    bye = float(getattr(bridge, "bye_at", 0.0) or 0.0) if bridge is not None else 0.0
+    grace = 2.0 if bye and gone_since - bye < 60 else 15.0
+    return now - gone_since > grace
 
 
 def _game_running() -> bool:
@@ -556,24 +372,51 @@ def say(msg: str) -> None:
             pass
 
 
-def _wait(app: App, seconds: float, ignore_page: bool = False) -> str:
-    """Sleep up to ``seconds``; returns why to stop if that came up meanwhile (never, with ``ignore_page``)."""
+def _wait(app: App, seconds: float) -> str:
+    """Sleep up to ``seconds``; returns why to stop if that came up meanwhile."""
     deadline = time.time() + seconds
     while True:
-        why = "" if ignore_page else app.should_stop()
+        why = app.should_stop()
         left = deadline - time.time()
         if why or left <= 0:
             return why
         app.quit.wait(min(1.0, left))
 
 
-def _wait_for_free_port(port: int, app: App) -> str:
-    """Wait until the game frees the port; returns why to stop if that came up first."""
-    while wire.port_in_use(port):
-        why = _wait(app, 2)
-        if why:
-            return why
-    return _wait(app, 2)
+def _listen(app: App, listen: int, upstream: int, submit: Any, server_dir: Path,
+            seconds: float = 20.0, ready: threading.Event | None = None) -> tuple[Proxy | None, str]:
+    """Listen on the mod's port. If the game was started first, its mod's own server holds the port: stop
+    that server (only that one, see ``takeover``) and listen in its place; the mod reconnects to the
+    companion. Returns (proxy, "") or (None, why the port can't be used)."""
+    deadline = time.time() + seconds
+    stopped: set[int] = set()
+    err: OSError | None = None
+    while True:
+        proxy = Proxy(listen, upstream, submit, ready=ready)
+        try:
+            proxy.start()
+            if stopped:
+                say(f"Listening on port {listen} in place of the mod's own server; the game reconnects by itself.")
+            return proxy, ""
+        except OSError as e:
+            err = e
+        pid = takeover.listener_pid(listen)
+        if pid is not None and pid not in stopped:
+            cmd = takeover.command_line(pid)
+            if not takeover.is_mod_server(cmd, server_dir, listen):
+                return None, (f"Port {listen} is used by another program (process {pid}: {cmd[:160] or '?'}). "
+                              "Close it, then start the companion again.")
+            app.status = "takeover"
+            say(f"The game's own advisor server is on port {listen} (the game was started first); taking the "
+                "port over. The game keeps running.")
+            try:
+                takeover.stop(pid)
+            except OSError as e:
+                log.warning("could not stop the mod's own server (pid %d): %s", pid, e)
+            stopped.add(pid)
+        if time.time() > deadline:
+            return None, f"Could not listen on port {listen}: {err}"
+        time.sleep(0.05)
 
 
 def _linger_on_error(app: App, msg: str, minutes: float = 10.0) -> None:
@@ -588,16 +431,24 @@ def _linger_on_error(app: App, msg: str, minutes: float = 10.0) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="SpireAdvisor What-If companion")
-    ap.add_argument("--no-game", action="store_true", help="don't launch the game")
+    ap = argparse.ArgumentParser(description="SpireAdvisor Companion")
+    ap.add_argument("--no-game", action="store_true", help=argparse.SUPPRESS)  # retired: the game is never opened
     ap.add_argument("--no-browser", action="store_true", help="don't open the page")
+    ap.add_argument("--with-game", action="store_true",
+                    help="started by the game's bridge mod: don't open the page, and stop when the game closes")
     ap.add_argument("--listen", type=int, help="port the mod connects to (default 47800)")
     ap.add_argument("--upstream", type=int, help="port for the mod's own server (default 47810)")
     ap.add_argument("--web", type=int, help="page port (default 47801)")
-    ap.add_argument("--record", action="store_true", help="save all traffic to recordings/ for tests")
+    ap.add_argument("--bridge", type=int, help="UDP port the bridge mod reports to (default 47802)")
+    ap.add_argument("--no-overlay", action="store_true", help="don't draw the overlay window (the page still shows it)")
+    ap.add_argument("--record", action="store_true",
+                    help="also save all traffic, uncompressed, to recordings/ (for development)")
     ap.add_argument("--stop-after-idle", type=float, metavar="MIN",
-                    help="stop when the game hasn't been connected for MIN minutes (default from settings: 5)")
+                    help="stop when neither the game nor the page has been used for MIN minutes "
+                         "(default from settings: 0 = never)")
     args = ap.parse_args(argv)
+    if args.with_game:
+        args.no_browser = True
 
     logf = _setup_logging()
     settings = Settings()
@@ -627,37 +478,47 @@ def main(argv: list[str] | None = None) -> int:
     say(f"SpireAdvisor {inst.version} ({inst.source}) at {inst.dir}")
 
     recorder = Recorder()
-    runlog = RunLog(keep=int(settings.get("review_keep_runs") or 50), enabled=bool(settings.get("review_log")))
-    recorder.listeners.append(runlog.on_exchange)
-    if args.record or settings.get("record"):
+    if args.record:
         recorder.set_recording(True, paths.project_dir() / "recordings")
         say(f"Recording traffic to {recorder.file_path}")
+    data_dir = paths.companion_data_dir()
+    if move_old_runs(data_dir):
+        say("Moved the game logs of earlier versions to the logs folder.")
+    gamelog = GameLog(data_dir / "logs", int(settings.get("logs_keep") or 10))
+    recorder.listeners.append(gamelog.on_exchange)
 
     # The page comes first, so it can show start-up progress; the model loads while the rest starts.
     app = App(settings, inst, recorder, None, None)
-    app.runlog = runlog
+    app.gamelog = gamelog
+    app.with_game = args.with_game
+    app.url = url
+    if args.with_game:
+        say("Started by the game; stops when the game closes.")
+    app.auto = Auto(app)
+    recorder.listeners.append(app.auto.poke)
+    bridge = Bridge(args.bridge or int(settings.get("bridge_port")), on_change=app.auto.poke)
+    try:
+        bridge.start()
+        app.bridge = app.auto.bridge = bridge
+    except OSError as e:
+        say(f"Can't hear the bridge mod (udp port {bridge.port}: {e}); the deck check won't open with the deck view.")
+    app.auto.start()
+    app.overlay = Overlay(app)
+    if not args.no_overlay:
+        app.overlay.start()
     web = WebServer(web_port, {
         "/api/state": app.api_state,
         "/api/settings": app.api_settings_get,
-        "/api/runs": app.api_runs,
-        "/api/job": app.api_job,
-        "/api/lessons": app.api_lessons_get,
     }, {
-        "/api/compare": app.api_compare,
-        "/api/why": app.api_why,
-        "/api/deck": app.api_deck,
-        "/api/review": app.api_review,
-        "/api/lessons": app.api_lessons_build,
         "/api/settings": app.api_settings_post,
         "/api/quit": app.api_quit,
-        "/api/bye": app.api_bye,
     })
     try:
         web.start()
     except OSError as e:
         say(f"Could not open the page on port {web_port}: {e}")
         return 3
-    say(f"What-if page: {url}")
+    say(f"Companion page: {url}")
     say(f"Log: {logf}")
     if not args.no_browser:
         webbrowser.open(url)
@@ -672,21 +533,20 @@ def main(argv: list[str] | None = None) -> int:
     modserver: ModServer | None = None
     proxy: Proxy | None = None
     try:
-        if wire.port_in_use(listen):
-            app.status = "close_game"
-            say(f"Port {listen} is in use: the game (with the mod's own server) is probably running.\n"
-                "Close the game now; the companion starts as soon as the port is free and then reopens the game. "
-                "Press Ctrl+C to cancel.")
-            why = _wait_for_free_port(listen, app)
-            if why:
-                say(why)
-                return 0
-            app.status = "starting"
-            say("Port is free; starting.")
         if wire.port_in_use(upstream):
             _linger_on_error(app, f"Port {upstream} is already in use; set another 'upstream_port' in "
                                   "settings.local.json.")
             return 3
+
+        # Take the mod's port first: when the game starts the companion, SpireAdvisor is starting its own server
+        # at the same moment; finding the port taken, it uses the companion instead. Connections made before the
+        # mod's server (below) is up wait for it.
+        upstream_ready = threading.Event()
+        proxy, why_not = _listen(app, listen, upstream, recorder.submit, Path(inst.server_dir), ready=upstream_ready)
+        if proxy is None:
+            _linger_on_error(app, why_not)
+            return 3
+        app.proxy = proxy
 
         modserver = ModServer(py, inst.server_dir, inst.vocab_dir, paths.models_dir(inst), upstream,
                               paths.companion_data_dir() / "modserver.log")
@@ -696,57 +556,48 @@ def main(argv: list[str] | None = None) -> int:
         try:
             hello = modserver.wait_ready()
         except Exception as e:
+            proxy.stop()  # don't hold the game's connection for a server that isn't coming
             _linger_on_error(app, f"The mod's server failed to start: {e}")
             return 4
         model = hello.get("model") or hello.get("model_file") or "?"
         if isinstance(model, dict):
             model = model.get("name") or model.get("file") or "?"
         say(f"Mod server ready (model: {model}).")
-
-        proxy = Proxy(listen, upstream, recorder.submit)
-        try:
-            proxy.start()
-        except OSError as e:
-            proxy = None
-            _linger_on_error(app, f"Could not listen on port {listen}: {e}")
-            return 3
-        app.proxy = proxy
+        upstream_ready.set()
         app.status = "ready"
-
-        if settings.get("launch_game") and not args.no_game:
-            say("Opening Slay the Spire 2...")
-            os.startfile("steam://rungameid/2868840")  # type: ignore[attr-defined]
+        say("Ready. Start (or keep playing) the game whenever you like; the overlay appears over it, and the "
+            "companion keeps running when the game closes.")
         if sys.stdout is not None and sys.stdout.isatty():
             say("Keep this window open while you play. Press Ctrl+C to stop.")
         else:
             say("Running in the background; stop it with the power button on the page.")
 
-        seen_game = False
         gone_since = 0.0
         idle_min = float(args.stop_after_idle if args.stop_after_idle is not None
-                         else settings.get("stop_after_game_idle_min") or 0)
+                         else settings.get("stop_after_idle_min") or 0)
+        release_min = float(settings.get("release_model_after_min") or 0)
         idle = GameIdle()
         while True:
-            why = _wait(app, 2, ignore_page=app.detached)
-            # The game is the mod's: while it runs (or is connected) the relay and the mod's server stay up,
-            # whatever happens to the page.
-            game = proxy.connections_open > 0 or _game_running()
-            if game:
-                seen_game, gone_since = True, 0.0
+            why = _wait(app, 2)
             if why:
-                if game:
-                    app.detach(why)
-                else:
-                    say(why + " The game isn't running; stopping.")
-                    break
-            idle_s = idle.update(game or app.in_use())  # reviewing past runs counts as use
+                say(why)
+                break
+            # The game is the mod's: while it runs (or is connected) the relay and the mod's server stay up.
+            game = proxy.connections_open > 0 or _game_running()
+            gone_since = 0.0 if game else (gone_since or time.time())
+            idle_s = idle.update(game or app.in_use())
             if idle_min > 0:
                 app.stop_at = (time.time() + idle_min * 60 - idle_s) if idle_s > 0 else None
                 if idle_s > idle_min * 60:
-                    say(f"The game hasn't been running for {idle_min:g} minutes; stopping.")
+                    say(f"Neither the game nor the page has been used for {idle_min:g} minutes; stopping.")
                     break
-            if settings.get("preload_model") and not app.detached:
+            if args.with_game and gone_since and _closed_long_enough(gone_since, app.bridge):
+                say("The game has closed; stopping (the game started the companion).")
+                break
+            if game and settings.get("preload_model"):
                 app.preload()
+            elif release_min > 0 and gone_since and time.time() - gone_since > release_min * 60:
+                app.release_model()
             if not modserver.alive():
                 say("The mod's server stopped; restarting it...")
                 log.warning("mod server exited:\n%s", modserver.log_tail())
@@ -756,21 +607,19 @@ def main(argv: list[str] | None = None) -> int:
                     say("Mod server restarted.")
                 except Exception as e:
                     say(f"Restart failed: {e}")
-            if settings.get("exit_with_game") and seen_game and not game:
-                gone_since = gone_since or time.time()
-                if time.time() - gone_since > 15:
-                    say("The game has closed; stopping the companion.")
-                    break
     except KeyboardInterrupt:
         pass
     finally:
+        if app.overlay is not None:
+            app.overlay.stop()
+        bridge.stop()
         if proxy is not None:
             proxy.stop()
         web.stop()
         if modserver is not None:
             modserver.stop()
         recorder.set_recording(False, paths.project_dir() / "recordings")
-        runlog.close()
+        gamelog.close()
     return 0
 
 

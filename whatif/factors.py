@@ -29,8 +29,10 @@ MAX_FACTORS = 6
 class Ablation:
     label: str  # bare name used in sentences
     display: str  # what the page shows
-    kind: str  # card, hand, relic, potion, hp, gold
+    kind: str  # card, hand, relic, potion, hp, gold; on choice screens also concept, boss, elites (``probes``)
     edit: Edit
+    key: Any = None  # concept key, boss encounter id
+    n: int = 0  # elites changed
 
 
 @dataclass
@@ -42,6 +44,46 @@ class Factor:
 
 
 # ---------------------------------------------------------------------- what the two sides share
+def _pickup_only(text: str) -> bool:
+    """A relic whose whole text is one "Upon pickup, ..." sentence: it did its work when taken (Touch of Orobas,
+    Neow's Talisman), so taking it away from a state changes nothing real."""
+    import re
+
+    t = re.sub(r"\[/?\w+\]", "", text or "")
+    while re.search(r"\{[^{}]*\}", t):
+        t = re.sub(r"\{[^{}]*\}", "X", t)
+    sentences = [s for s in re.split(r"[.!]\s*", t) if s.strip()]
+    return len(sentences) == 1 and sentences[0].strip().lower().startswith("upon pickup")
+
+
+def starters(e: EditableFrame) -> tuple[set[int], set[int]]:
+    """(card ids, relic ids) never named as a reason: the character's starting cards and the Ascension curse
+    (every run has them), starter relics and their upgraded versions, and relics that only act on pickup."""
+    from pathlib import Path
+
+    link = e.link
+
+    def vid(cat: str, name: str) -> int | None:
+        try:
+            return int(link.vocab.id(cat, name))
+        except Exception:  # noqa: BLE001
+            return None
+
+    try:
+        cat = states._catalog(str(Path(link.vocab_dir) / "catalog.json"))
+        ent = cat.get("character", {}).get(str(states.seat_get(e, "CHARACTER_ID"))) or {}
+    except Exception:  # noqa: BLE001
+        ent = {}
+    cards = {i for i in (vid("card", n) for n in [*ent.get("starting_deck", []), "ASCENDERS_BANE"]) if i}
+    relics = {i for i in (vid("relic", n) for n in ent.get("starting_relics", [])) if i}
+    try:
+        relics |= {int(k) for k, r in cat.get("relic", {}).items()
+                   if r.get("rarity") == "Starter" or _pickup_only(str(r.get("text") or ""))}
+    except Exception:  # noqa: BLE001
+        pass
+    return cards, relics
+
+
 def card_title(e: EditableFrame, cid: int, up: int, lang: str = "en") -> str:
     return names.card(e.link, cid, up, lang)
 
@@ -109,11 +151,15 @@ def _drop_owned(kind: str, item_id: int) -> Edit:
 def shared_ablations(sides: list[EditableFrame], lang: str, *, deck: bool = True, hp: bool = True, gold: bool = True,
                      keep_cards: Iterable[int] = (), keep_relics: Iterable[int] = (),
                      keep_potions: Iterable[int] = ()) -> list[Ablation]:
-    """Changes that can be made the same way on every side (items every side has the same number of)."""
+    """Changes that can be made the same way on every side (items every side has the same number of).
+
+    The character's starting cards and relics are left alone (``starters``).
+    """
     first = sides[0]
     link = first.link
     out: list[Ablation] = []
-    keep_cards, keep_relics, keep_potions = set(keep_cards), set(keep_relics), set(keep_potions)
+    st_cards, st_relics = starters(first)
+    keep_cards, keep_relics, keep_potions = set(keep_cards) | st_cards, set(keep_relics) | st_relics, set(keep_potions)
     if deck:
         groups = [deck_groups(s) for s in sides]
         for key, n in sorted(groups[0].items(), key=lambda kv: (-kv[1], kv[0])):

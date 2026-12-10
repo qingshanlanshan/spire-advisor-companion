@@ -3,610 +3,223 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SpireAdvisor What-If</title>
+<title>SpireAdvisor Companion</title>
 <style>
   :root { --bg:#16161a; --panel:#202027; --line:#33333d; --text:#e9e6df; --dim:#9b978f; --gold:#e0b452;
-          --up:#5cbf7a; --down:#e06464; --accent:#6ea8fe; }
+          --up:#5cbf7a; --down:#e06464; }
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 "Segoe UI", "Microsoft YaHei", sans-serif; }
   header { display:flex; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--line); }
   header h1 { font-size:16px; margin:0; color:var(--gold); font-weight:600; }
   .chips { display:flex; gap:6px; flex-wrap:wrap; flex:1; }
   .chip { font-size:12px; padding:2px 8px; border-radius:10px; background:var(--panel); color:var(--dim); border:1px solid var(--line); }
-  .chip.ok { color:var(--up); } .chip.bad { color:var(--down); } .chip.rec { color:#ff8f8f; } .chip.warn { color:#e8c15a; }
+  .chip.ok { color:var(--up); } .chip.bad { color:var(--down); } .chip.warn { color:#e8c15a; }
   button { background:#2b2b35; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px 10px; cursor:pointer; font:inherit; }
-  button:hover { border-color:var(--gold); } button:disabled { opacity:.45; cursor:default; }
-  button.primary { background:#3a3220; border-color:#7a6432; color:var(--gold); }
-  main { max-width:980px; margin:0 auto; padding:14px 16px 40px; }
-  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-bottom:12px; }
-  .title { font-size:17px; font-weight:600; }
-  .meta { color:var(--dim); font-size:13px; }
-  table { width:100%; border-collapse:collapse; margin-top:8px; }
-  th { text-align:left; font-weight:500; color:var(--dim); font-size:12px; padding:4px 6px; border-bottom:1px solid var(--line); }
-  td { padding:5px 6px; border-bottom:1px solid #292931; vertical-align:middle; }
-  tr.best td:first-child { color:var(--gold); }
-  .bar { height:6px; background:#2e2e38; border-radius:3px; width:110px; display:inline-block; vertical-align:middle; margin-right:6px; }
-  .bar > i { display:block; height:100%; background:var(--gold); border-radius:3px; }
-  .num { font-variant-numeric: tabular-nums; white-space:nowrap; }
-  .pos { color:var(--up); } .neg { color:var(--down); } .zero { color:var(--dim); }
-  .note { color:var(--dim); font-size:12px; margin-top:8px; }
-  .err { color:var(--down); font-size:13px; margin-top:6px; white-space:pre-wrap; }
-  .why h3 { margin:0 0 6px; font-size:15px; }
-  .factor { display:flex; align-items:center; gap:8px; padding:3px 0; }
-  .factor .fbar { width:120px; height:8px; position:relative; background:#2e2e38; border-radius:4px; }
-  .factor .fbar i { position:absolute; top:0; height:100%; border-radius:4px; }
-  .reason { margin-top:10px; padding:10px 12px; background:#1a1a20; border-left:3px solid var(--gold); border-radius:4px; }
-  .route { padding:6px 0; border-bottom:1px solid #292931; }
-  .mapwrap { display:flex; gap:16px; align-items:flex-start; flex-wrap:wrap; margin:10px 0 4px; }
-  svg.map { max-height:470px; max-width:100%; height:auto; background:#18181d; border:1px solid var(--line); border-radius:8px; }
-  svg.map line { stroke:#3a3a44; stroke-width:1.5; }
-  svg.map polyline { fill:none; stroke:#6aa0ff; stroke-width:3; stroke-dasharray:6 5; opacity:.6; stroke-linecap:round; stroke-linejoin:round; }
-  svg.map polyline.pick { stroke:var(--gold); stroke-dasharray:none; stroke-width:5; opacity:.85; }
-  svg.map polyline.hl { opacity:1; stroke-width:6; }
-  svg.map circle { fill:#23232b; stroke:#3a3a44; stroke-width:1.5; }
-  svg.map circle.on { stroke:var(--gold); stroke-width:2; }
-  svg.map circle.cur { stroke:#ffffff; stroke-width:2.5; fill:#3a3220; }
-  svg.map .vis { opacity:.45; }
-  svg.map text { font-size:14px; text-anchor:middle; dominant-baseline:central; }
-  .legend { font-size:12.5px; color:var(--dim); max-width:360px; line-height:1.7; }
-  .legend .key { display:inline-block; width:26px; height:0; vertical-align:middle; margin-right:6px; }
-  tr.rsn td { padding:0 6px 7px; color:var(--dim); font-size:12.5px; border-bottom:1px solid #292931; }
-  tr.has-rsn td { border-bottom:none; padding-bottom:2px; }
-  .summary { margin-bottom:6px; }
-  .path { color:var(--dim); font-size:13px; }
-  dialog { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:10px; width:min(520px, 92vw); }
-  dialog label { display:block; margin:10px 0 4px; color:var(--dim); font-size:13px; }
-  dialog input, dialog select { width:100%; background:#18181d; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px; font:inherit; }
-  .row { display:flex; gap:8px; justify-content:flex-end; margin-top:14px; }
-  .spin { display:inline-block; width:12px; height:12px; border:2px solid var(--dim); border-top-color:var(--gold); border-radius:50%; animation:s 0.8s linear infinite; vertical-align:middle; }
-  @keyframes s { to { transform:rotate(360deg); } }
-  nav.tabs { display:flex; gap:4px; }
-  nav.tabs button { border-radius:6px 6px 0 0; border-bottom:none; }
-  nav.tabs button.on { background:var(--panel); color:var(--gold); border-color:#7a6432; }
-  .concepts { margin-top:10px; }
-  .concepts li { margin:3px 0; }
-  .cols { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
-  @media (max-width:760px) { .cols { grid-template-columns:1fr; } }
-  .small { font-size:12.5px; }
-  .flag { padding:8px 0; border-bottom:1px solid #292931; }
-  .flag .cost { color:var(--down); font-weight:600; }
-  details summary { cursor:pointer; color:var(--dim); font-size:12.5px; }
-  .prog { height:6px; background:#2e2e38; border-radius:3px; margin-top:8px; overflow:hidden; }
-  .prog i { display:block; height:100%; background:var(--gold); }
+  button:hover { border-color:var(--gold); }
+  main { max-width:1040px; margin:0 auto; padding:14px 16px 40px; display:grid; grid-template-columns: 360px 1fr; gap:14px; }
+  @media (max-width: 820px) { main { grid-template-columns: 1fr; } }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+  h2 { font-size:14px; margin:0 0 10px; color:var(--gold); font-weight:600; }
+  .set { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:6px 0; border-bottom:1px solid #2a2a33; }
+  .set:last-child { border-bottom:none; }
+  .set .hint { color:var(--dim); font-size:12px; }
+  .set.sub { padding-left:16px; }
+  .set.off { opacity:.45; }
+  select, input[type=range] { background:#2b2b35; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:3px 6px; font:inherit; }
+  input[type=checkbox] { width:18px; height:18px; accent-color: var(--gold); }
+  .note { color:var(--dim); font-size:12px; margin-top:10px; }
+  /* the same blocks the overlay draws over the game */
+  .ov { background:#15171d; border:1px solid #3a3f4b; border-radius:8px; padding:12px 14px; max-width:460px; }
+  .ov .t { display:flex; justify-content:space-between; align-items:baseline; margin-bottom:6px; }
+  .ov .t b { color:var(--gold); font-size:16px; } .ov .t span { color:var(--dim); font-size:12px; }
+  .ov .txt { margin:0 0 6px; } .ov .muted { color:var(--dim); } .ov .small { color:var(--dim); font-size:12.5px; }
+  .ov .head { color:var(--gold); font-weight:600; margin:8px 0 2px; }
+  .ov .row { margin:8px 0 2px; } .ov .row .top { display:flex; justify-content:space-between; font-weight:600; }
+  .ov .row.pick .top { color:var(--gold); }
+  .ov .bar { height:4px; background:#2b303b; margin:3px 0; } .ov .bar i { display:block; height:100%; background:var(--text); }
+  .ov .row.pick .bar i { background:var(--gold); }
+  .ov .tag { color:var(--dim); font-size:12px; } .ov .why { font-size:12.5px; }
+  .empty { color:var(--dim); }
 </style>
 </head>
 <body>
 <header>
-  <h1>SpireAdvisor What-If</h1>
-  <nav class="tabs"><button id="tNow" class="on"></button><button id="tRuns"></button><button id="tLessons"></button></nav>
+  <h1>SpireAdvisor Companion</h1>
   <div class="chips" id="chips"></div>
-  <button id="btnSettings">⚙</button>
-  <button id="btnQuit">⏻</button>
+  <button id="quit" title="Stop">⏻</button>
 </header>
 <main>
-  <section id="secNow">
-    <div class="panel" id="decision"><span class="meta" id="waiting"></span></div>
-    <div class="panel" id="compareOut" hidden></div>
-    <div class="panel why" id="whyOut" hidden></div>
-    <div class="panel" id="deckOut" hidden></div>
+  <section class="panel">
+    <h2 id="hSettings"></h2>
+    <div id="settings"></div>
+    <div class="note" id="setNote"></div>
   </section>
-  <section id="secRuns" hidden>
-    <div class="panel" id="runsList"></div>
-    <div class="panel" id="reviewOut" hidden></div>
+  <section class="panel">
+    <h2 id="hPreview"></h2>
+    <div id="preview"></div>
+    <div class="note" id="prevNote"></div>
   </section>
-  <section id="secLessons" hidden>
-    <div class="panel" id="lessonsHead"></div>
-    <div id="lessonsOut"></div>
-  </section>
-  <p class="note" id="caption"></p>
 </main>
-
-<dialog id="dlg">
-  <div class="title" id="sTitle"></div>
-  <label id="lLang"></label>
-  <select id="sLang"><option value="en">English</option><option value="zh">中文</option></select>
-  <label><input type="checkbox" id="sReview" style="width:auto"> <span id="lReview"></span></label>
-  <label><input type="checkbox" id="sRecord" style="width:auto"> <span id="lRecord"></span></label>
-  <div class="row"><button id="sCancel"></button><button class="primary" id="sSave"></button></div>
-</dialog>
-
 <script>
-const T = {
-  en: { waiting:"Waiting for the game… Start a run with the companion running.", game:"game connected", nogame:"game not connected",
-        server:"mod server", rec:"recording", engine:"analysis", model:"Model's pick", option:"Option",
-        compare:"Compare options", planRoute:"Plan route", why:"Why?", win:"Win chance", vsBest:"vs best", vsRef:"vs {0}", floors:"Floors",
-        working:"Working…", whyTitle:"Why {0}", vs:"compared with {1}", factors:"What drives the difference",
-        noCompare:"Compare isn't available on this screen; use Why? on an option.",
-        caption:"Numbers are the model's own estimates of made-up states, not simulations. Differences under about 1–2 points are noise.",
-        hp:"HP", gold:"Gold", act:"Act", floor:"Floor", pwin:"model's win chance", settings:"Settings", lang:"Language",
-        
-        record:"Record traffic for tests (recordings/ folder)",
-        cancel:"Cancel", save:"Save",
-        path:"Planned path", counts:"elites {0} · rests {1} · shops {2} · ? {3}",
-        route:"Route", elites:"Elites", rests:"Rests", shops:"Shops", qrooms:"?",
-        mMonster:"Monster", mElite:"Elite", mRest:"Rest", mShop:"Shop", mTreasure:"Treasure", mAncient:"Ancient", mBoss:"Boss",
-        mapPick:"the model's planned route", mapOther:"its route after another first step", mapYou:"you are here",
-        mapHover:"Point at an option to light up its route.",
-        moved:"The game has moved on; press the button again.", stale:"(older decision)", unit_win:"win-chance points", unit_score:"score points",
-        st_close_game:"Close the game: the companion starts as soon as it's closed, then reopens it.",
-        st_starting:"Starting the mod's server…", st_error:"Start failed: {0}",
-        offline:"The companion isn't running. Start it again from the desktop shortcut.",
-        eng_ready:"model loaded", eng_loading:"loading model…", eng_none:"model not loaded",
-        untested:"untested mod version: Compare / Why? may fail (game advice is unaffected)",
-        stopIn:"stops in {0} unless the game starts",
-        quit:"Stop: release the model. If the game is running, its advisor keeps working until you close the game.",
-        quitAsk:"Stop the what-if page and release the model? If the game is running, its advisor keeps working, and the rest stops when you close the game.",
-        stopped:"Stopped. Use the desktop shortcut to start again.",
-        tNow:"This screen", tRuns:"My runs", tLessons:"Lessons",
-        deck:"Deck check", deckTitle:"Deck check: what your deck relies on and what it wants",
-        deckFacts:"Your deck: {0} cards · average cost {1}", relies:"What it relies on (if these became basic cards)",
-        wants:"What the model would like (two-card changes)", gameTerms:"In game terms",
-        review_log:"Keep my runs for the run review (stays on this PC)",
-        runsTitle:"Logged runs", runsNone:"No runs logged yet. Play a run with the companion running; each run is kept for review.",
-        runsOff:"Run logging is off (⚙).", review:"Review", showReview:"Show review", again:"Review again",
-        reviewing:"Reviewing… {0}/{1} screens", decisions:"{0} screens",
-        rvHead:"{0} · Act {1} · Floor {2}",
-        rvOther:"Out of combat and off the map you chose like the model {0} of {1} times. {2} choices cost 1.5+ win-chance points (together {3} points).",
-        rvCombat:"In combat you chose like the model {0} of {1} times; {2} times you picked something the model gave under 5% while its own pick had over 50%.",
-        rvFlagged:"Choices that cost the most", rvYours:"You: {0}", rvModel:"Model: {0}", rvCost:"−{0} points",
-        rvMap:"On the map you chose like the model {0} of {1} times; {2} times you went where the model gave under 5% while its own pick had over 50%.",
-        rvMapList:"Clearest map differences",
-        rvThemes:"What keeps coming up", rvCombatList:"Clearest combat differences", rvNone:"No costly choices out of combat. Well played.",
-        rvReason:"Model's reasoning", rvScreens:"By screen", screen:"Screen", n:"Choices", costly:"Costly", total:"Points",
-        lsTitle:"Lessons from the model", lsBuild:"Build lessons", lsRebuild:"Rebuild lessons",
-        lsAbout:"For every out-of-combat screen in your logged runs (plus variants with random extra cards), the model scores adding each card of your character. From that: a card table, concept rules, and how well simple rules match the model. More runs make the lessons more reliable; letting the mod auto-play (F10) a few runs also adds screens.",
-        lsNone:"No lessons yet. Press the button (uses the GPU for up to about 5 minutes).", lsFiles:"{0} logged runs and recordings available.",
-        lsBuilding:"Building… {0} {1}/{2}", lsHead:"{0} · model {1} · {2} real screens from {3} runs + {4} variants · built {5}",
-        lsAgree:"How much simple rules explain: on random three-card offers in screens they didn't see, a fixed card ranking picks the model's card {0} of the time, the concept rules alone {1}, both together {2} (guessing: 33%).",
-        lsFew:"Based on very few screens: treat these as a first look, not as rules.", lsCapped:"Used a random {0} of your {1} screens, to keep the build to a few minutes.",
-        lsCards:"Cards by average gain when added", card:"Card", gain:"Gain", perAct:"By act", best3:"Best of 3", concepts:"Concepts",
-        lsTop:"Strongest", lsBottom:"Weakest", lsRules:"Concept rules: value of one more card that gives…",
-        lsRulesHead:"deck has 0 · 1 · 2 · 3+", lsWants:"What the model wanted on these screens (average change in win chance)",
-        actN:"Act {0}", pts:"points" },
-  zh: { waiting:"等待游戏……请在伴侣程序运行时开始一局。", game:"游戏已连接", nogame:"游戏未连接",
-        server:"模组服务", rec:"录制中", engine:"分析", model:"模型选择", option:"选项",
-        compare:"比较选项", planRoute:"规划路线", why:"为什么？", win:"胜率", vsBest:"比最佳", vsRef:"比{0}", floors:"层数",
-        working:"计算中……", whyTitle:"为什么选 {0}", vs:"对比 {1}", factors:"差异的主要来源",
-        noCompare:"此界面不支持比较；可对选项点“为什么？”。",
-        caption:"数字是模型对假设局面的估计，不是模拟。约 1–2 个百分点以内的差异可视为噪声。",
-        hp:"生命", gold:"金币", act:"第", floor:"层", pwin:"模型胜率", settings:"设置", lang:"语言",
-        
-        record:"录制通信用于测试（recordings/ 文件夹）",
-        cancel:"取消", save:"保存",
-        path:"计划路线", counts:"精英 {0} · 休息 {1} · 商店 {2} · ? {3}",
-        route:"路线", elites:"精英", rests:"休息", shops:"商店", qrooms:"?",
-        mMonster:"普通怪", mElite:"精英", mRest:"休息", mShop:"商店", mTreasure:"宝箱", mAncient:"先古", mBoss:"Boss",
-        mapPick:"模型的计划路线", mapOther:"先走另一步时的路线", mapYou:"你在这里",
-        mapHover:"把鼠标移到选项上可高亮它的路线。",
-        moved:"游戏已进入下一步，请再点一次。", stale:"（较早的决策）", unit_win:"个胜率百分点", unit_score:"分",
-        st_close_game:"请关闭游戏：关闭后伴侣程序会立即启动，然后重新打开游戏。",
-        st_starting:"正在启动模组服务……", st_error:"启动失败：{0}",
-        offline:"伴侣程序未运行。请从桌面快捷方式重新启动。",
-        eng_ready:"模型已加载", eng_loading:"正在加载模型……", eng_none:"模型未加载",
-        untested:"未测试的模组版本：比较 / 为什么？可能出错（游戏内建议不受影响）",
-        stopIn:"若游戏未启动，{0} 后自动停止",
-        quit:"停止：释放模型。若游戏正在运行，游戏内顾问照常工作，关闭游戏后其余部分才停止。",
-        quitAsk:"停止假设分析页面并释放模型？若游戏正在运行，游戏内顾问照常工作，关闭游戏后其余部分才停止。",
-        stopped:"已停止。可从桌面快捷方式重新启动。",
-        tNow:"当前界面", tRuns:"我的对局", tLessons:"心得",
-        deck:"牌组检查", deckTitle:"牌组检查：你的牌组依赖什么、还想要什么",
-        deckFacts:"你的牌组：{0} 张 · 平均费用 {1}", relies:"依赖的部分（如果这些变成基础牌）",
-        wants:"模型想要的改动（两张牌的改动）", gameTerms:"用游戏术语说",
-        review_log:"保存我的对局用于复盘（只保存在本机）",
-        runsTitle:"已记录的对局", runsNone:"还没有记录的对局。在伴侣程序运行时玩一局，每局都会保存以便复盘。",
-        runsOff:"对局记录已关闭（⚙）。", review:"复盘", showReview:"查看复盘", again:"重新复盘",
-        reviewing:"复盘中…… {0}/{1} 个界面", decisions:"{0} 个界面",
-        rvHead:"{0} · 第 {1} 幕 · 第 {2} 层",
-        rvOther:"战斗和地图之外，你有 {0}/{1} 次和模型选择一致。有 {2} 次选择损失了 1.5 个以上胜率百分点（合计 {3} 个百分点）。",
-        rvCombat:"战斗中你有 {0}/{1} 次和模型选择一致；有 {2} 次你选了模型给出低于 5% 的动作，而模型自己的选择超过 50%。",
-        rvFlagged:"代价最大的选择", rvYours:"你：{0}", rvModel:"模型：{0}", rvCost:"−{0} 个百分点",
-        rvMap:"地图上你有 {0}/{1} 次和模型选择一致；有 {2} 次你走了模型给出低于 5% 的方向，而模型自己的选择超过 50%。",
-        rvMapList:"地图上最明显的不同",
-        rvThemes:"反复出现的问题", rvCombatList:"战斗中最明显的不同", rvNone:"战斗外没有代价明显的选择，打得不错。",
-        rvReason:"模型的理由", rvScreens:"按界面", screen:"界面", n:"选择", costly:"有代价", total:"百分点",
-        lsTitle:"模型的心得", lsBuild:"生成心得", lsRebuild:"重新生成",
-        lsAbout:"对你已记录对局中的每个战斗外界面（以及随机加牌的变体），模型给你角色的每张牌打分：加入牌组后胜率的变化。由此得到卡牌表、概念规则，以及简单规则与模型的吻合程度。对局越多越可靠；让模组自动游玩（F10）几局也能增加界面。",
-        lsNone:"还没有心得。点按钮生成（会使用显卡最多约 5 分钟）。", lsFiles:"可用的对局记录和录制：{0} 个。",
-        lsBuilding:"生成中…… {0} {1}/{2}", lsHead:"{0} · 模型 {1} · 来自 {3} 局的 {2} 个真实界面 + {4} 个变体 · 生成于 {5}",
-        lsAgree:"简单规则能解释多少：在没见过的界面里随机给三张牌，固定的卡牌排名有 {0} 的时候选中模型的牌，只用概念规则 {1}，两者结合 {2}（瞎猜：33%）。",
-        lsFew:"界面很少：只作初步参考，不要当成规则。", lsCapped:"为了几分钟内完成，从你的 {1} 个界面中随机用了 {0} 个。",
-        lsCards:"按加入后平均收益排列的卡牌", card:"卡牌", gain:"收益", perAct:"各幕", best3:"三选一最佳", concepts:"概念",
-        lsTop:"最强", lsBottom:"最弱", lsRules:"概念规则：再多一张提供……的牌的价值",
-        lsRulesHead:"牌组已有 0 · 1 · 2 · 3+", lsWants:"模型在这些界面上想要的改动（胜率平均变化）",
-        actN:"第 {0} 幕", pts:"个百分点" },
+const STR = {
+  en: {
+    settings:"Settings", preview:"On screen now", language:"Language",
+    withGame:"stops when the game closes",
+    sRoute:"Route plan on the map", sCard:"Reasons on card rewards",
+    sWants:"Each card's rank for your deck", sEvent:"Reasons on events", sChoice:"Reasons when choosing cards (remove, upgrade, …)",
+    sDeck:"Deck check when you open the deck", sSize:"Text size", sOpacity:"Opacity",
+    sLogs:"Game logs to keep", sReset:"Put the box back in its place", reset:"Reset",
+    setNote:"The same settings are in the game: click ⚙ on the box. Panels that are off are never computed. Game logs are kept in {0}.",
+    prevNote:"The same panel the overlay draws over the game.",
+    nothing:"Nothing to show right now. Panels appear on the map, card rewards, events, card choices, and when you open the deck.",
+    st_starting:"starting…", st_takeover:"taking over from the game's own advisor server…", st_error:"error: {0}", st_ready:"ready",
+    offline:"companion not running", game:"game connected", nogame:"game not running",
+    bridgeOn:"bridge mod: on", bridgeOff:"bridge mod: not heard (deck check needs it; restart the game once after installing)",
+    model:"model: {0}", stopIn:"stops in {0}", stopBtn:"Stop the companion",
+    eng_ready:"on the GPU", eng_loading:"loading", eng_off:"not loaded (loads when needed)",
+    quitAsk:"Stop the companion? While the game runs, its in-game advice comes through the companion; after you restart the game, the mod uses its own server again.",
+  },
+  zh: {
+    settings:"设置", preview:"当前显示", language:"语言",
+    withGame:"游戏关闭时停止",
+    sRoute:"地图上的路线规划", sCard:"卡牌奖励的理由",
+    sWants:"每张牌对你牌组的排名", sEvent:"事件选项的理由", sChoice:"选择卡牌时的理由（删除、升级……）",
+    sDeck:"打开牌组时显示牌组检查", sSize:"文字大小", sOpacity:"不透明度",
+    sLogs:"保留的游戏日志数", sReset:"把浮层放回原位", reset:"重置",
+    setNote:"游戏里也有同样的设置：点浮层上的 ⚙。关闭的面板不会计算。游戏日志保存在 {0}。",
+    prevNote:"与游戏上方浮层显示的内容相同。",
+    nothing:"现在没有要显示的内容。面板会在地图、卡牌奖励、事件、选择卡牌和打开牌组时出现。",
+    st_starting:"正在启动…", st_takeover:"正在接管游戏自带的顾问服务器…", st_error:"错误：{0}", st_ready:"就绪",
+    offline:"伴侣程序未运行", game:"游戏已连接", nogame:"游戏未运行",
+    bridgeOn:"桥接模组：已连接", bridgeOff:"桥接模组：未收到（牌组检查需要它；安装后请重启一次游戏）",
+    model:"模型：{0}", stopIn:"{0} 后停止", stopBtn:"停止伴侣程序",
+    eng_ready:"已载入显卡", eng_loading:"载入中", eng_off:"未载入（需要时载入）",
+    quitAsk:"停止伴侣程序？游戏运行时，游戏内的建议经由伴侣程序提供；重启游戏后，模组会重新使用自带的服务器。",
+  },
 };
-let S = { lang:"en" }, state = null, lastSeq = -1, busy = false;
-// Each tab polls with its own id and says goodbye when closed, so the companion can stop with the last tab.
-const TAB = Math.random().toString(36).slice(2) + Date.now().toString(36);
-const sayBye = () => fetch("/api/bye", { method:"POST", keepalive:true, headers:{"Content-Type":"application/json"},
-                                         body:JSON.stringify({ tab:TAB }) }).catch(() => {});
-addEventListener("pagehide", sayBye);
-const mmss = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-const $ = id => document.getElementById(id);
-const t = (k, ...a) => ((T[S.lang]||T.en)[k] || T.en[k] || k).replace(/\{(\d)\}/g, (_, i) => a[i]);
+let lang = "en", settings = null, lastPanel = "";
+const t = (k, ...a) => (STR[lang][k] ?? STR.en[k] ?? k).replace(/\{(\d)\}/g, (_, i) => a[+i]);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const pct = x => x == null ? "–" : (100 * x).toFixed(1) + "%";
-const sgn = (x, d=1) => x == null ? "–" : `<span class="${x > 0.0005 ? "pos" : x < -0.0005 ? "neg" : "zero"}">${x > 0 ? "+" : ""}${(100*x).toFixed(d)}</span>`;
+const mmss = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 
 async function api(path, body) {
-  const r = await fetch(path, body === undefined ? {} : { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body) });
+  const r = await fetch(path, body === undefined ? {} : {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
   const j = await r.json();
-  if (!r.ok || j.error) throw new Error(j.error || r.statusText);
+  if (!r.ok) throw new Error(j.error || r.status);
   return j;
 }
 
-function engineText(e) {
-  return e === "ready" ? t("eng_ready") : e === "loading" ? t("eng_loading") : e === "not loaded" ? t("eng_none") : e;
-}
-
-function renderChips(c) {
-  const chips = [];
-  if (c.status && c.status !== "ready")
-    chips.push([c.status === "error" ? t("st_error", c.status_detail) : t("st_" + c.status), c.status === "error" ? "bad" : "warn"]);
-  chips.push(
-    [c.game_connected ? t("game") : t("nogame") + (c.stop_in != null ? " · " + t("stopIn", mmss(c.stop_in)) : ""),
-     c.game_connected ? "ok" : "bad"],
-    [`${t("server")}: ${c.mod_server} · v${c.mod_version}${c.mod_tested === false ? " · " + t("untested") : ""}`,
-     c.mod_server !== "running" ? "bad" : c.mod_tested === false ? "warn" : "ok"],
-    [`${t("engine")}: ${engineText(c.engine)}${c.engine_device ? " · " + c.engine_device : ""}`,
-     c.engine.startsWith("error") ? "bad" : c.engine === "ready" ? "ok" : ""],
-  );
-  if (c.recording) chips.push([`● ${t("rec")}`, "rec"]);
-  $("chips").innerHTML = chips.map(([s, k]) => `<span class="chip ${k}">${esc(s)}</span>`).join("");
-}
-
-function renderDecision(d) {
-  if (!d) { $("decision").innerHTML = `<span class="meta">${t("waiting")}</span>`; return; }
-  const head = `<div class="title">${esc(d.kind_label || d.kind || "?")}</div>
-    <div class="meta">${d.act != null ? where(d.act, d.floor) : ""}
-    ${d.hp != null ? ` · ${t("hp")} ${d.hp}/${d.max_hp} · ${t("gold")} ${d.gold}` : ""} · ${t("pwin")} ${pct(d.pwin)}
-    ${d.character ? " · " + esc(d.character) : ""}</div>`;
-  const rows = d.options.map((o, i) => `<tr class="${i===0?"best":""}" data-row="${o.row}">
-      <td>${esc(o.label)}</td>
-      <td class="num"><span class="bar"><i style="width:${(100*o.prob).toFixed(1)}%"></i></span>${pct(o.prob)}</td>
-      <td class="num c-win"></td><td class="num c-best"></td><td class="num c-ref"></td><td class="num c-floors"></td>
-      <td><button class="whyBtn" data-row="${o.row}">${t("why")}</button></td></tr>`).join("");
-  const cmp = (d.compare ? `<button class="primary" id="btnCompare">${t(cmpLabel(d))}</button>` : `<span class="note">${t("noCompare")}</span>`)
-    + (d.in_combat ? "" : ` <button id="btnDeck">${t("deck")}</button>`);
-  $("decision").innerHTML = `${head}<div style="margin-top:8px">${cmp}</div>
-    <table><thead><tr><th>${t("option")}</th><th>${t("model")}</th><th class="h-win"></th><th class="h-best"></th><th class="h-ref"></th><th class="h-floors"></th><th></th></tr></thead><tbody>${rows}</tbody></table>
-    ${d.parse_error ? `<div class="err">${esc(d.parse_error)}</div>` : ""}`;
-  if ($("btnCompare")) $("btnCompare").onclick = doCompare;
-  if ($("btnDeck")) $("btnDeck").onclick = doDeck;
-  document.querySelectorAll(".whyBtn").forEach(b => b.onclick = () => doWhy(+b.dataset.row));
-}
-
-const cmpLabel = d => (d && d.compare === "map") ? "planRoute" : "compare";
-const GLYPH = { Monster:"⚔️", Elite:"💀", Unknown:"❓", RestSite:"🔥", Shop:"💰", Treasure:"🎁", Boss:"👑", Ancient:"✨" };
-
-function drawMap(m, routes, pickRow) {
-  const cur = m.nodes.find(n => n.id === m.current);
-  const from = cur ? cur.row : Math.min(...m.nodes.map(n => n.row));
-  const shown = m.nodes.filter(n => n.row >= from);
-  if (!shown.length) return "";
-  const top = Math.max(...shown.map(n => n.row));
-  const c0 = Math.min(...shown.map(n => n.col)), c1 = Math.max(...shown.map(n => n.col));
-  const DX = 46, DY = 38, P = 22;
-  const W = Math.max(c1 - c0, 2) * DX + 2 * P, H = (top - from) * DY + 2 * P;
-  const pos = {};
-  for (const n of shown) pos[n.id] = [P + (n.col - c0) * DX, P + (top - n.row) * DY];
-  const onRoute = new Set();
-  const lines = m.edges.filter(([a, b]) => pos[a] && pos[b])
-    .map(([a, b]) => `<line x1="${pos[a][0]}" y1="${pos[a][1]}" x2="${pos[b][0]}" y2="${pos[b][1]}"/>`).join("");
-  // other routes first, the model's pick on top
-  const order = [...routes].sort((a, b) => (a.row === pickRow) - (b.row === pickRow));
-  const polys = order.map(r => {
-    const ids = (cur ? [cur.id] : []).concat(r.nodes).filter(id => pos[id]);
-    if (r.row === pickRow) ids.forEach(id => onRoute.add(id));
-    return `<polyline data-row="${r.row}" class="${r.row === pickRow ? "pick" : ""}" points="${ids.map(id => pos[id].join(",")).join(" ")}"/>`;
-  }).join("");
-  const nodes = shown.map(n => {
-    const [x, y] = pos[n.id];
-    const cls = n.id === m.current ? "cur" : (onRoute.has(n.id) ? "on" : "");
-    const vis = n.state === "visited" ? ` class="vis"` : "";
-    return `<g${vis}><circle class="${cls}" cx="${x}" cy="${y}" r="14"><title>${esc(n.type)}</title></circle><text x="${x}" y="${y + 1}">${GLYPH[n.type] || "·"}</text></g>`;
-  }).join("");
-  return `<svg class="map" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${lines}${polys}${nodes}</svg>`;
-}
-
-function mapLegend() {
-  const kinds = [["Monster","mMonster"],["Elite","mElite"],["Unknown","qrooms"],["RestSite","mRest"],["Shop","mShop"],["Treasure","mTreasure"],["Boss","mBoss"]];
-  return `<div class="legend">${kinds.map(([k, s]) => `${GLYPH[k]} ${esc(t(s))}`).join(" &nbsp; ")}<br>
-    <span class="key" style="border-top:5px solid var(--gold)"></span>${esc(t("mapPick"))}<br>
-    <span class="key" style="border-top:3px dashed #6aa0ff"></span>${esc(t("mapOther"))}<br>
-    <span class="key" style="width:12px;height:12px;border:2px solid #fff;border-radius:50%;background:#3a3220"></span>${esc(t("mapYou"))}<br>
-    ${esc(t("mapHover"))}</div>`;
-}
-
-function fillMap(res) {
-  const out = $("compareOut");
-  out.hidden = false;
-  const types = {};
-  for (const n of (res.map ? res.map.nodes : [])) types[n.id] = n.type;
-  const heads = [["h-win", "elites"], ["h-best", "rests"], ["h-ref", "shops"], ["h-floors", "qrooms"]];
-  for (const [cls, key] of heads) document.querySelector("." + cls).textContent = t(key);
-  document.querySelectorAll("tr.rsn").forEach(x => x.remove());
-  document.querySelectorAll("tr.has-rsn").forEach(x => x.classList.remove("has-rsn"));
-  for (const r of res.rows) {
-    const tr = document.querySelector(`tr[data-row="${r.row}"]`);
-    if (!tr) continue;
-    const c = r.counts || {};
-    tr.querySelector(".c-win").textContent = c.elites ?? "";
-    tr.querySelector(".c-best").textContent = c.rests ?? "";
-    tr.querySelector(".c-ref").textContent = c.shops ?? "";
-    tr.querySelector(".c-floors").textContent = c.unknown ?? "";
-    const steps = (r.nodes || []).map((id, i) => [GLYPH[types[id]] || "", r.path[i] === "?" ? "" : esc(r.path[i] || "")].filter(Boolean).join(" ")).join(" → ");
-    const sub = document.createElement("tr"); sub.className = "rsn";
-    sub.innerHTML = `<td colspan="7"><div class="path">${t("route")}: ${steps}</div>${r.reason ? `<div>${esc(r.reason)}</div>` : ""}</td>`;
-    tr.after(sub); tr.classList.add("has-rsn");
-    const hl = on => document.querySelectorAll(`svg.map polyline[data-row="${r.row}"]`).forEach(p => p.classList.toggle("hl", on));
-    for (const x of [tr, sub]) { x.onmouseenter = () => hl(true); x.onmouseleave = () => hl(false); }
+const TOGGLES = [["show_route","sRoute",0], ["show_card_reward","sCard",0], ["show_wants","sWants",1],
+                 ["show_event","sEvent",0], ["show_card_choice","sChoice",0], ["show_deck","sDeck",0]];
+const LOGS_KEEP = [1, 2, 3, 5, 10, 20, 30, 50];
+let logsDir = "";
+function renderSettings() {
+  const s = settings;
+  let h = `<div class="set"><span>${t("language")}</span><select id="lang"><option value="en">English</option><option value="zh">中文</option></select></div>`;
+  for (const [k, label, level] of TOGGLES) {
+    const off = level === 1 && !s.show_card_reward;
+    h += `<div class="set ${level ? "sub" : ""} ${off ? "off" : ""}"><span>${t(label)}</span><input type="checkbox" data-k="${k}" ${s[k] ? "checked" : ""}></div>`;
   }
-  let html = res.summary ? `<div class="summary">${esc(res.summary)}</div>` : "";
-  if (res.map) html += `<div class="mapwrap">${drawMap(res.map, res.routes || [], res.pick_row)}${mapLegend()}</div>`;
-  if (res.notes && res.notes.length) html += res.notes.map(n => `<div class="note">${esc(n)}</div>`).join("");
-  if (res.ms != null) html += `<div class="note">${res.ms.toFixed(0)} ms${res.device ? " · " + esc(res.device) : ""}</div>`;
-  out.innerHTML = html;
+  h += `<div class="set"><span>${t("sSize")}</span><input type="range" id="scale" min="0.6" max="2" step="0.1" value="${s.overlay_scale}"></div>`;
+  h += `<div class="set"><span>${t("sOpacity")}</span><input type="range" id="opacity" min="0.3" max="1" step="0.05" value="${s.overlay_opacity}"></div>`;
+  if (s.overlay_x >= 0 && s.overlay_y >= 0) h += `<div class="set"><span>${t("sReset")}</span><button id="resetPos">${t("reset")}</button></div>`;
+  h += `<div class="set"><span>${t("sLogs")}</span><select id="logs">${LOGS_KEEP.map(n => `<option value="${n}">${n}</option>`).join("")}</select></div>`;
+  document.getElementById("settings").innerHTML = h;
+  document.getElementById("lang").value = lang;
+  document.getElementById("logs").value = String(s.logs_keep);
+  document.getElementById("lang").onchange = e => save({language: e.target.value});
+  document.getElementById("logs").onchange = e => save({logs_keep: +e.target.value});
+  document.getElementById("scale").onchange = e => save({overlay_scale: +e.target.value});
+  document.getElementById("opacity").onchange = e => save({overlay_opacity: +e.target.value});
+  const rp = document.getElementById("resetPos");
+  if (rp) rp.onclick = () => save({overlay_x: -1, overlay_y: -1});
+  for (const el of document.querySelectorAll("input[data-k]")) el.onchange = e => save({[e.target.dataset.k]: e.target.checked});
+  document.getElementById("hSettings").textContent = t("settings");
+  document.getElementById("hPreview").textContent = t("preview");
+  document.getElementById("setNote").textContent = t("setNote", logsDir || "logs");
+  document.getElementById("prevNote").textContent = t("prevNote");
+}
+async function save(change) {
+  try { settings = await api("/api/settings", change); lang = settings.language || "en"; renderSettings(); poll(); }
+  catch (e) { alert(e.message); }
 }
 
-function fillCompare(res) {
-  if (res.mode === "map") return fillMap(res);
-  const out = $("compareOut");
-  out.hidden = false;
-  if (res.rows && res.rows.length) {
-    document.querySelector(".h-win").textContent = t("win");
-    document.querySelector(".h-best").textContent = t("vsBest");
-    document.querySelector(".h-ref").textContent = res.ref_label ? t("vsRef", res.ref_label) : "";
-    document.querySelector(".h-floors").textContent = t("floors");
-    document.querySelectorAll("tr.rsn").forEach(x => x.remove());
-    document.querySelectorAll("tr.has-rsn").forEach(x => x.classList.remove("has-rsn"));
-    for (const r of res.rows) {
-      const tr = document.querySelector(`tr[data-row="${r.row}"]`);
-      if (!tr) continue;
-      const line = [r.note, r.reason].filter(Boolean).join(" · ");
-      if (line) {
-        const sub = document.createElement("tr"); sub.className = "rsn";
-        sub.innerHTML = `<td colspan="7">${esc(line)}</td>`;
-        tr.after(sub); tr.classList.add("has-rsn");
-      }
-      tr.querySelector(".c-win").textContent = pct(r.pwin);
-      tr.querySelector(".c-best").innerHTML = sgn(r.vs_best);
-      tr.querySelector(".c-ref").innerHTML = r.vs_ref == null ? "" : sgn(r.vs_ref);
-      tr.querySelector(".c-floors").innerHTML = r.floors == null ? "–" : `${r.floors.toFixed(1)}`;
+const NODE = { Monster:"#9aa0a6", Elite:"#e06c5a", RestSite:"#6cc070", Shop:"#e2c453", Unknown:"#a98bd8", Treasure:"#e8a33d", Boss:"#d0453a", Ancient:"#5ec8d8" };
+const LETTER = { Elite:"E", RestSite:"R", Shop:"$", Unknown:"?", Treasure:"T", Boss:"B", Ancient:"A" };
+function mapSvg(b) {
+  const nodes = Object.fromEntries(b.map.nodes.map(n => [n.id, n]));
+  const all = Object.values(nodes);
+  if (!all.length) return "";
+  const W = 420, H = 300, r0 = Math.min(...all.map(n => n.row)), r1 = Math.max(...all.map(n => n.row));
+  const c0 = Math.min(...all.map(n => n.col)), c1 = Math.max(...all.map(n => n.col)), m = 12;
+  const xy = n => [m + (n.col - c0) / Math.max(1, c1 - c0) * (W - 2 * m), m + (r1 - n.row) / Math.max(1, r1 - r0) * (H - 2 * m)];
+  let s = "";
+  for (const [a, c] of b.map.edges) if (nodes[a] && nodes[c]) { const [x0, y0] = xy(nodes[a]), [x1, y1] = xy(nodes[c]); s += `<line x1="${x0}" y1="${y0}" x2="${x1}" y2="${y1}" stroke="#3c4250"/>`; }
+  const cur = b.map.current;
+  const path = (ids, color, w, dash) => {
+    const seq = (nodes[cur] ? [cur] : []).concat(ids.filter(i => nodes[i]));
+    for (let i = 1; i < seq.length; i++) { const [x0, y0] = xy(nodes[seq[i - 1]]), [x1, y1] = xy(nodes[seq[i]]); s += `<line x1="${x0}" y1="${y0}" x2="${x1}" y2="${y1}" stroke="${color}" stroke-width="${w}" ${dash ? 'stroke-dasharray="4 3"' : ""} stroke-linecap="round"/>`; }
+  };
+  for (const alt of b.alts) path(alt, "#7d6a40", 2, true);
+  path(b.pick, "#e2b453", 3, false);
+  const onPath = new Set(b.pick);
+  for (const n of all) {
+    const [x, y] = xy(n), rr = n.type === "Boss" ? 9 : 7, faded = n.state === "visited";
+    s += `<circle cx="${x}" cy="${y}" r="${rr}" fill="${faded ? "#3a3d45" : (NODE[n.type] || "#9aa0a6")}" stroke="${onPath.has(n.id) ? "#e2b453" : (n.id === cur ? "#fff" : "#15171d")}" stroke-width="${onPath.has(n.id) || n.id === cur ? 2 : 1}"/>`;
+    if (LETTER[n.type]) s += `<text x="${x}" y="${y + 3.5}" font-size="9" font-weight="700" text-anchor="middle" fill="#15171d">${LETTER[n.type]}</text>`;
+  }
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px">${s}</svg>`;
+}
+function renderPanel(bl) {
+  if (!bl || !bl.length) return `<div class="empty">${t("nothing")}</div>`;
+  let h = "";
+  for (const b of bl) {
+    if (b.t === "title") h += `<div class="t"><b>${esc(b.text)}</b><span>${esc(b.sub)}</span></div>`;
+    else if (b.t === "head") h += `<div class="head">${esc(b.text)}</div>`;
+    else if (b.t === "text") h += `<p class="txt ${b.style === "normal" ? "" : b.style}">${esc(b.text)}</p>`;
+    else if (b.t === "map") h += mapSvg(b);
+    else if (b.t === "row") {
+      h += `<div class="row ${b.pick ? "pick" : ""}"><div class="top"><span>${b.pick ? "▶ " : ""}${esc(b.label)}</span></div>`;
+      if (b.tag) h += `<div class="tag">${esc(b.tag)}</div>`;
+      for (const line of (b.reasons || (b.reason ? [b.reason] : []))) h += `<div class="why">· ${esc(line)}</div>`;
+      h += `</div>`;
     }
   }
-  let html = res.summary ? `<div class="summary">${esc(res.summary)}</div>` : "";
-  if (res.routes && res.routes.length) {
-    html += res.routes.map(r => `<div class="route"><b>${esc(r.label)}</b> · ${t("win")} ${pct(r.pwin)} ${sgn(r.vs_best)}
-      <div class="path">${t("path")}: ${esc(r.path.join(" → "))}</div>
-      <div class="path">${t("counts", r.counts.elites, r.counts.rests, r.counts.shops, r.counts.unknown)}</div></div>`).join("");
+  return `<div class="ov">${h}</div>`;
+}
+
+function chips(j) {
+  const c = j.companion, o = j.overlay || {}, out = [];
+  if (c.status !== "ready") out.push([c.status === "error" ? t("st_error", c.status_detail) : t("st_" + c.status), c.status === "error" ? "bad" : "warn"]);
+  out.push([c.game_connected ? t("game") : t("nogame") + (c.stop_in != null ? " · " + t("stopIn", mmss(c.stop_in)) : ""), c.game_connected ? "ok" : ""]);
+  out.push([o.bridge ? t("bridgeOn") : t("bridgeOff"), o.bridge ? "ok" : "warn"]);
+  if (c.with_game) out.push([t("withGame"), ""]);
+  if (c.logs_dir && c.logs_dir !== logsDir) {
+    logsDir = c.logs_dir;
+    document.getElementById("setNote").textContent = t("setNote", logsDir);
   }
-  if (res.notes && res.notes.length) html += res.notes.map(n => `<div class="note">${esc(n)}</div>`).join("");
-  if (res.ms != null) html += `<div class="note">${res.ms.toFixed(0)} ms${res.device ? " · " + esc(res.device) : ""}</div>`;
-  out.innerHTML = html; out.hidden = !html;
+  const eng = {ready: t("eng_ready"), loading: t("eng_loading"), "not loaded": t("eng_off")}[c.engine] || c.engine;
+  out.push([t("model", eng), c.engine === "ready" ? "ok" : (String(c.engine).startsWith("error") ? "bad" : "")]);
+  if (c.mod_version) out.push(["SpireAdvisor " + c.mod_version, c.mod_tested ? "" : "warn"]);
+  document.getElementById("chips").innerHTML = out.map(([s, k]) => `<span class="chip ${k}">${esc(s)}</span>`).join("");
 }
-
-async function doCompare() {
-  if (busy || !state || !state.decision) return;
-  busy = true; const btn = $("btnCompare"); btn.disabled = true; btn.innerHTML = `<span class="spin"></span> ${t("working")}`;
-  try { fillCompare(await api("/api/compare", { seq: state.decision.seq })); }
-  catch (e) { $("compareOut").hidden = false; $("compareOut").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
-  finally { busy = false; if ($("btnCompare")) { $("btnCompare").disabled = false; $("btnCompare").textContent = t(cmpLabel(state && state.decision)); } }
-}
-
-async function doWhy(row, versus) {
-  if (busy || !state || !state.decision) return;
-  busy = true; const out = $("whyOut"); out.hidden = false; out.innerHTML = `<span class="spin"></span> ${t("working")}`;
-  try {
-    const r = await api("/api/why", { seq: state.decision.seq, row, versus });
-    const num = x => r.gap_unit === "win" ? sgn(x)
-      : `<span class="${x > 0.005 ? "pos" : x < -0.005 ? "neg" : "zero"}">${x > 0 ? "+" : ""}${x.toFixed(2)}</span>`;
-    const maxAbs = Math.max(1e-9, ...r.factors.map(f => Math.abs(f.effect)));
-    const facts = r.factors.map(f => {
-      const w = 50 * Math.abs(f.effect) / maxAbs, left = f.effect >= 0 ? 50 : 50 - w;
-      return `<div class="factor"><span class="fbar"><i style="left:${left}%;width:${w}%;background:${f.effect>=0?"var(--up)":"var(--down)"}"></i></span>
-        <span class="num">${num(f.effect)}</span><span>${esc(f.label)}</span></div>`; }).join("");
-    out.innerHTML = `<h3>${t("whyTitle", esc(r.option.label))}</h3>
-      <div class="meta">${t("vs", "", esc(r.versus.label))} · ${num(r.gap)} ${t(r.gap_unit === "win" ? "unit_win" : "unit_score")}</div>
-      <div style="margin-top:8px"><b>${t("factors")}</b>${facts}</div>
-      <div class="reason">${esc(r.reason)}</div>
-      ${r.concepts && r.concepts.length ? `<div class="concepts"><b>${t("gameTerms")}</b><ul>${r.concepts.map(c => `<li>${esc(c.text)}</li>`).join("")}</ul></div>` : ""}
-      ${r.ms != null ? `<div class="note">${r.ms.toFixed(0)} ms</div>` : ""}`;
-  } catch (e) { out.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
-  finally { busy = false; }
-}
-
 async function poll() {
   try {
-    state = await api(`/api/state?tab=${TAB}`);
-    S = state.settings || S; S.lang = S.language || "en";
-    document.documentElement.lang = S.lang;
-    renderChips(state.companion);
-    const d = state.decision;
-    const key = (d ? d.seq : -1) + S.lang;
-    if (key !== lastSeq) {
-      lastSeq = key; renderDecision(d);
-      $("compareOut").hidden = true; $("whyOut").hidden = true; $("deckOut").hidden = true;
+    const j = await api("/api/state");
+    const l = (j.settings && j.settings.language) || "en";
+    if (!settings || l !== lang) {
+      settings = j.settings; lang = l; document.documentElement.lang = lang; renderSettings();
+      document.getElementById("quit").title = t("stopBtn");
     }
-    $("caption").textContent = t("caption"); $("btnQuit").title = t("quit");
-    $("tNow").textContent = t("tNow"); $("tRuns").textContent = t("tRuns"); $("tLessons").textContent = t("tLessons");
+    chips(j);
+    const p = JSON.stringify(j.panel || []);
+    if (p !== lastPanel) { lastPanel = p; document.getElementById("preview").innerHTML = renderPanel(j.panel); }
   } catch (e) {
-    const offline = e instanceof TypeError;  // fetch failed: the companion has stopped
-    $("chips").innerHTML = `<span class="chip bad">${esc(offline ? t("offline") : e.message)}</span>`;
+    document.getElementById("chips").innerHTML = `<span class="chip bad">${t("offline")}</span>`;
   }
 }
-
-function openSettings() {
-  $("sTitle").textContent = t("settings"); $("lLang").textContent = t("lang");
-  $("lRecord").textContent = t("record"); $("sCancel").textContent = t("cancel"); $("sSave").textContent = t("save");
-  $("lReview").textContent = t("review_log");
-  $("sLang").value = S.language; $("sRecord").checked = !!S.record; $("sReview").checked = S.review_log !== false;
-  $("dlg").showModal();
-}
-$("btnSettings").onclick = openSettings;
-$("btnQuit").onclick = async () => {
-  if (!confirm(t("quitAsk"))) return;
-  try {
-    clearInterval(poller); removeEventListener("pagehide", sayBye);  // a polling page would start it again
-    await api("/api/quit", {}); sayBye();
-    $("chips").innerHTML = `<span class="chip">${esc(t("stopped"))}</span>`;
-    document.querySelectorAll("button").forEach(b => b.disabled = true);
-  } catch (e) { alert(e.message); }
-};
-$("sCancel").onclick = () => $("dlg").close();
-$("sSave").onclick = async () => {
-  try {
-    await api("/api/settings", { language:$("sLang").value, record:$("sRecord").checked, review_log:$("sReview").checked });
-    $("dlg").close(); lastSeq = -1; await poll(); if (tab !== "Now") showTab(tab);
-  } catch (e) { alert(e.message); }
-};
-// ---------------------------------------------------------------- deck check
-async function doDeck() {
-  if (busy || !state || !state.decision) return;
-  busy = true; const out = $("deckOut"); out.hidden = false; out.innerHTML = `<span class="spin"></span> ${t("working")}`;
-  try {
-    const r = await api("/api/deck", { seq: state.decision.seq });
-    const line = x => `<li><span class="num">${sgn(x.delta)}</span> ${esc(x.change || x.text)}</li>`;
-    const facts = r.concepts.filter(c => c.cards > 0).map(c => `<li><b>${esc(c.label)}</b> ${c.cards}: ${esc(c.names.join(", "))}</li>`).join("");
-    out.innerHTML = `<h3 style="margin:0 0 6px;font-size:15px">${t("deckTitle")}</h3>
-      <div class="meta">${t("deckFacts", r.size, r.avg_cost.toFixed(2))} · ${t("pwin")} ${pct(r.pwin)}</div>
-      <ul class="small">${facts}</ul>
-      <div class="cols"><div><b>${t("relies")}</b><ul class="small">${r.relies.map(line).join("")}</ul></div>
-      <div><b>${t("wants")}</b><ul class="small">${r.wants.map(line).join("")}</ul></div></div>
-      <div class="note">${esc(r.note)} · ${r.ms.toFixed(0)} ms</div>`;
-  } catch (e) { out.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
-  finally { busy = false; }
-}
-
-// ---------------------------------------------------------------- tabs
-let tab = "Now", jobTimer = null;
-function showTab(name) {
-  tab = name;
-  for (const n of ["Now", "Runs", "Lessons"]) { $("sec" + n).hidden = n !== name; $("t" + n).classList.toggle("on", n === name); }
-  if (name === "Runs") loadRuns();
-  if (name === "Lessons") loadLessons();
-}
-$("tNow").onclick = () => showTab("Now"); $("tRuns").onclick = () => showTab("Runs"); $("tLessons").onclick = () => showTab("Lessons");
-const when = s => new Date(s * 1000).toLocaleString(S.lang === "zh" ? "zh-CN" : undefined, { dateStyle:"short", timeStyle:"short" });
-const pts = x => (100 * x).toFixed(1);
-const share = x => x == null ? "–" : Math.round(100 * x) + "%";
-
-function watchJob(render) {
-  clearInterval(jobTimer);
-  jobTimer = setInterval(async () => {
-    try {
-      const j = await api("/api/job");
-      if (j.status === "running") return render(j);
-      clearInterval(jobTimer); render(j);
-    } catch (e) { clearInterval(jobTimer); render({ status:"error", error:e.message }); }
-  }, 1000);
-}
-
-// ---------------------------------------------------------------- runs and review
-async function loadRuns() {
-  const out = $("runsList");
-  try {
-    const r = await api("/api/runs");
-    const rows = r.runs.map(x => `<tr><td>${esc(when(x.time))}</td><td>${esc(x.character || "?")}</td>
-      <td>${x.act != null ? t("rvHead", "", x.act, x.floor).replace(/^ · /, "") : ""}</td><td class="num">${t("decisions", x.n ?? "?")}</td>
-      <td><button class="rvBtn" data-file="${esc(x.file)}">${x.reviewed ? t("showReview") : t("review")}</button></td></tr>`).join("");
-    out.innerHTML = `<div class="title">${t("runsTitle")}</div>${r.logging ? "" : `<div class="note">${t("runsOff")}</div>`}
-      ${rows ? `<table><tbody>${rows}</tbody></table>` : `<div class="note">${t("runsNone")}</div>`}`;
-    out.querySelectorAll(".rvBtn").forEach(b => b.onclick = () => doReview(b.dataset.file));
-  } catch (e) { out.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
-}
-
-async function doReview(file, again) {
-  const out = $("reviewOut"); out.hidden = false; out.innerHTML = `<span class="spin"></span> ${t("working")}`;
-  const show = j => {
-    if (j.status === "running") {
-      out.innerHTML = `<span class="spin"></span> ${t("reviewing", j.done, j.total || "?")}<div class="prog"><i style="width:${j.total ? 100 * j.done / j.total : 3}%"></i></div>`;
-    } else if (j.status === "done") { renderReview(j.result, file); loadRuns(); }
-    else out.innerHTML = `<div class="err">${esc(j.error || j.status)}</div>`;
-  };
-  try { const j = await api("/api/review", { file, again: !!again }); show(j); if (j.status === "running") watchJob(show); }
-  catch (e) { out.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
-}
-
-const where = (act, floor) => t("rvHead", "", act, floor).replace(/^ · /, "");
-
-function renderReview(r, file) {
-  const run = r.run || {};
-  const o = r.other, c = r.combat;
-  const flagged = r.flagged.map(f => `<div class="flag"><div><b>${esc(f.screen)}</b> · ${where(f.act, f.floor)} ·
-      <span class="cost">${t("rvCost", pts(f.cost))}</span></div>
-      <div>${t("rvYours", esc(f.yours))} (${share(f.your_prob)}) · ${t("rvModel", esc(f.model))} (${share(f.model_prob)})</div>
-      ${f.concepts.length ? `<ul class="small">${f.concepts.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
-      ${f.reason ? `<details><summary>${t("rvReason")}</summary><div class="small">${esc(f.reason)}</div></details>` : ""}</div>`).join("");
-  const clearList = xs => xs.map(x => `<li>${where(x.act, x.floor)}: ${t("rvYours", esc(x.yours))} (${share(x.your_prob)}) · ${t("rvModel", esc(x.model))} (${share(x.model_prob)})</li>`).join("");
-  const combat = clearList(c.clear);
-  const mp = r.map || { n: 0, agree: 0, clear: [] };
-  const mapList = clearList(mp.clear || []);
-  const screens = r.by_screen.map(x => `<tr><td>${esc(x.label)}</td><td class="num">${x.n}</td><td class="num">${x.n_costly}</td><td class="num">${pts(x.total)}</td></tr>`).join("");
-  $("reviewOut").innerHTML = `<div class="title">${esc(run.character || "?")} · ${t("rvHead", "", run.act, run.floor).replace(/^ · /, "")}</div>
-    <p>${t("rvOther", o.agree, o.n, r.flagged.length, pts(r.total_cost || 0))}</p>
-    <p>${t("rvCombat", c.agree, c.n, c.n_clear || 0)}</p>
-    ${mp.n ? `<p>${t("rvMap", mp.agree, mp.n, mp.n_clear || 0)}</p>` : ""}
-    ${r.themes.length ? `<b>${t("rvThemes")}</b><ul>${r.themes.map(x => `<li>${esc(x.text)}</li>`).join("")}</ul>` : ""}
-    <b>${t("rvFlagged")}</b>${flagged || `<div class="note">${t("rvNone")}</div>`}
-    ${screens ? `<details style="margin-top:8px"><summary>${t("rvScreens")}</summary><table><thead><tr><th>${t("screen")}</th><th>${t("n")}</th><th>${t("costly")}</th><th>${t("total")}</th></tr></thead><tbody>${screens}</tbody></table></details>` : ""}
-    ${combat ? `<details style="margin-top:8px"><summary>${t("rvCombatList")}</summary><ul class="small">${combat}</ul></details>` : ""}
-    ${mapList ? `<details style="margin-top:8px"><summary>${t("rvMapList")}</summary><ul class="small">${mapList}</ul></details>` : ""}
-    ${(r.notes || []).map(n => `<div class="note">${esc(n)}</div>`).join("")}
-    <div class="row" style="justify-content:flex-start"><button id="rvAgain">${t("again")}</button></div>`;
-  $("rvAgain").onclick = () => doReview(file, true);
-}
-
-// ---------------------------------------------------------------- lessons
-async function loadLessons() {
-  const head = $("lessonsHead");
-  try {
-    const r = await api("/api/lessons");
-    const have = r.lessons.length > 0;
-    head.innerHTML = `<div class="title">${t("lsTitle")}</div><p class="small">${t("lsAbout")}</p>
-      <div class="meta">${t("lsFiles", r.n_files)}</div>
-      <div style="margin-top:8px"><button class="primary" id="lsBuild">${have ? t("lsRebuild") : t("lsBuild")}</button></div>
-      <div id="lsProg"></div>${have ? "" : `<div class="note">${t("lsNone")}</div>`}`;
-    $("lsBuild").onclick = buildLessons;
-    $("lessonsOut").innerHTML = r.lessons.map(renderLesson).join("");
-  } catch (e) { head.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
-}
-
-async function buildLessons() {
-  const prog = $("lsProg"); $("lsBuild").disabled = true;
-  const show = j => {
-    if (j.status === "running") prog.innerHTML = `<span class="spin"></span> ${t("lsBuilding", "", j.done, j.total || "?")}<div class="prog"><i style="width:${j.total ? 100 * j.done / j.total : 3}%"></i></div>`;
-    else if (j.status === "done") loadLessons();
-    else { prog.innerHTML = `<div class="err">${esc(j.error || j.status)}</div>`; $("lsBuild").disabled = false; }
-  };
-  try { const j = await api("/api/lessons", {}); show(j); if (j.status === "running") watchJob(show); }
-  catch (e) { prog.innerHTML = `<div class="err">${esc(e.message)}</div>`; $("lsBuild").disabled = false; }
-}
-
-function renderLesson(L) {
-  const a = L.agreement || {};
-  const cardRow = c => `<tr><td>${esc(c.name)}</td><td class="num">${sgn(c.mean, 2)}</td>
-    <td class="num small">${Object.entries(c.per_act).map(([k, v]) => `${k}: ${pts(v)}`).join(" · ")}</td>
-    <td class="num">${share(c.best_of_3)}</td><td class="small">${esc((c.concept_labels || c.concepts || []).join(", "))}</td></tr>`;
-  const head = `<tr><th>${t("card")}</th><th>${t("gain")}</th><th>${t("perAct")}</th><th>${t("best3")}</th><th>${t("concepts")}</th></tr>`;
-  const rules = (L.rules || []).map(r => `<tr><td>${esc(r.label || r.concept)}</td>${r.by_count.map(v => `<td class="num">${v == null ? "–" : sgn(v, 2)}</td>`).join("")}<td class="num small">${r.n_cards}</td></tr>`).join("");
-  const wants = {};
-  for (const w of L.wants || []) (wants[w.act] = wants[w.act] || []).push(w);
-  const wantHtml = Object.entries(wants).map(([act, ws]) => `<div><b>${t("actN", act)}</b><ul class="small">${ws.sort((x, y) => y.mean - x.mean).map(w => `<li><span class="num">${sgn(w.mean)}</span> ${esc(w.label)}</li>`).join("")}</ul></div>`).join("");
-  return `<div class="panel"><div class="title">${esc(L.character_label || L.character)}</div>
-    <div class="meta">${t("lsHead", "", esc(L.model), L.n_states, L.n_runs, L.n_variants, esc(L.built)).replace(/^ · /, "")}</div>
-    ${L.n_states < 10 ? `<div class="note">${t("lsFew")}</div>` : ""}
-    ${L.n_states_all > L.n_states ? `<div class="note">${t("lsCapped", L.n_states, L.n_states_all)}</div>` : ""}
-    <p class="small">${t("lsAgree", share(a.tier), share(a.rules), share(a.both))}</p>
-    <b>${t("lsCards")}</b>
-    <div class="cols"><div><div class="meta">${t("lsTop")}</div><table><thead>${head}</thead><tbody>${L.cards.slice(0, 15).map(cardRow).join("")}</tbody></table></div>
-    <div><div class="meta">${t("lsBottom")}</div><table><thead>${head}</thead><tbody>${L.cards.slice(-10).reverse().map(cardRow).join("")}</tbody></table></div></div>
-    ${rules ? `<div style="margin-top:10px"><b>${t("lsRules")}</b><div class="meta">${t("lsRulesHead")} (${t("pts")})</div>
-      <table><tbody>${rules}</tbody></table></div>` : ""}
-    ${wantHtml ? `<div style="margin-top:10px"><b>${t("lsWants")}</b><div class="cols">${wantHtml}</div></div>` : ""}</div>`;
-}
-
-poll(); const poller = setInterval(poll, 1000);
+document.getElementById("quit").onclick = async () => { if (confirm(t("quitAsk"))) { try { await api("/api/quit", {}); } catch (e) {} } };
+poll(); setInterval(poll, 1000);
 </script>
 </body>
 </html>

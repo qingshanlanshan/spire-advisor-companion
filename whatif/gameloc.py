@@ -13,7 +13,7 @@ from pathlib import Path
 
 log = logging.getLogger("whatif.gameloc")
 TABLES = ("cards", "relics", "potions", "powers", "monsters", "orbs", "enchantments", "afflictions", "events",
-          "characters", "card_keywords")
+          "characters", "card_keywords", "encounters")
 _FILEBASE_RELATIVE = 2  # pack flag: file offsets are relative to file_base
 _PACK_DIR_ENCRYPTED = 1
 
@@ -59,7 +59,7 @@ def load(game_dir: Path | None, lang_dir: str, cache_dir: Path) -> dict[str, dic
     if not pck.is_file():
         return {}
     st = pck.stat()
-    stamp = f"{st.st_size}:{st.st_mtime_ns}"
+    stamp = f"{st.st_size}:{st.st_mtime_ns}:{','.join(TABLES)}"  # read again when the game or the tables change
     cache = Path(cache_dir) / f"game-loc-{lang_dir}.json"
     try:
         cached = json.loads(cache.read_text(encoding="utf-8"))

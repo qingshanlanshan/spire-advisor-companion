@@ -5,3 +5,4 @@ settings.local.json
 recordings/
 tests/frames/
 *.log
+bridge/build/

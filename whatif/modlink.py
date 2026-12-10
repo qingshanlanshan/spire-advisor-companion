@@ -55,6 +55,7 @@ class ModLink:
             "power": ("powers", "title"), "monster": ("monsters", "name"), "orb": ("orbs", "title"),
             "enchantment": ("enchantments", "title"), "affliction": ("afflictions", "title"),
             "event": ("events", "title"), "character": ("characters", "title"),
+            "encounter": ("encounters", "title"),
         }.get(cat, ("", ""))
         if table:
             val = self.loc.get(table, {}).get(f"{key}.{suffix}")

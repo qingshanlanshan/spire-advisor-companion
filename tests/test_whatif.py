@@ -175,27 +175,28 @@ def test_made_up_map_screens(link, exchanges):
 
 
 # ---------------------------------------------------------------------- GPU
-def test_engine_compare_and_why(link, engine, exchanges):
-    class Settings:
-        def get(self, k):
-            return {"language": "en"}.get(k)
-
+def test_engine_compare_map_and_cards(link, engine, exchanges):
     S = link.S
-    for ex in exchanges[-6:]:
+    for ex in exchanges[-12:]:
         f = link.parse(ex.frame)
-        if options_support(link, f):
-            res = engine.compare(ex, None, "en")
+        if options_support(link, f) in ("map", "card_reward"):
+            res = engine.compare(ex, None, "en", cache=False)  # recordings reuse seq numbers
             assert res["rows"]
             est = [r for r in res["rows"] if r["pwin"] is not None]
             if len(est) >= 2:
-                assert res["summary"] and all(r["reason"] for r in est)
+                assert res["summary"]
+            scored = [r for r in res["rows"] if r.get("share") is not None]
+            if len(scored) >= 2:  # the pick always says why; the others only when something holds them back
+                assert max(scored, key=lambda r: r["share"])["reasons"]
+            assert all("%" not in x and "{" not in x for r in res["rows"] for x in r.get("reasons", []))
             for r in res["rows"]:
                 if r["vs_best"] is not None:
                     assert r["vs_best"] <= 1e-9
             if int(f.kind) == int(S.Kind.MAP):
                 assert all(rt["path"] for rt in res["routes"])
-        w = engine.why(ex, None, option=0, settings=Settings())
-        assert w["reason"] and w["versus"]["row"] != 0
+        elif options_support(link, f) is not None:
+            with pytest.raises(RuntimeError):
+                engine.compare(ex, None, "en", cache=False)  # shop, campfire, rewards: dropped
 
 
 def test_skip_vs_skip_is_zero(link, engine, exchanges):
@@ -214,7 +215,7 @@ def test_skip_vs_skip_is_zero(link, engine, exchanges):
 def options_support(link, f):
     from whatif import options
 
-    return options.support(link, int(f.kind), int(f.kind_sub)) is not None
+    return options.support(link, int(f.kind), int(f.kind_sub))
 
 
 def test_hot_reload_loads_fresh_modules(link):
@@ -244,45 +245,22 @@ def test_launcher_and_shortcut(monkeypatch, capsys):
     import launch
 
     monkeypatch.setattr(launch, "_settings", lambda: {"web_port": 1})  # nothing listens on port 1
-    assert launch.main(["spirewhatif://open/", "--no-game", "--dry-run"]) == 0
+    assert launch.main(["spirewhatif://open/", "--no-browser", "--dry-run"]) == 0
     out = capsys.readouterr().out
-    assert "would start:" in out and "-m companion --no-game" in out and "spirewhatif" not in out
+    assert "would start:" in out and "-m companion --no-browser" in out and "spirewhatif" not in out
     args = install.shortcut_args()
     assert args.startswith("-B ") and args.endswith('launch.py"')
 
 
 def test_page_status_words():
     page = (ROOT / "companion" / "page.html").read_text(encoding="utf-8")
-    for key in ("st_close_game", "st_starting", "st_error", "offline", "quitAsk", "actN", "rvHead", "lsCapped",
-                "decisions", "tRuns", "tLessons", "rvFlagged", "lsAgree"):
+    for key in ("st_takeover", "st_starting", "st_error", "offline", "quitAsk", "sLogs", "sRoute", "sCard",
+                "sWants", "sEvent", "sChoice", "sDeck", "bridgeOn", "bridgeOff", "preview", "sReset", "withGame"):
         assert page.count(key + ":") == 2, key  # English and Chinese
 
 
 def test_stop_rules():
-    from companion.main import GameIdle, PageTabs
-
-    tabs = PageTabs()
-    assert not tabs.all_closed(now=100)            # no tab yet: never "closed"
-    tabs.seen("a", now=100)
-    tabs.seen("b", now=101)
-    tabs.bye("a", now=102)
-    assert not tabs.all_closed(now=200)            # b is still open
-    tabs.bye("b", now=203)
-    assert not tabs.all_closed(now=205)            # within the grace (a reload)
-    tabs.seen("c", now=206)                        # ... the reloaded page polled
-    tabs.bye("c", now=300)
-    assert tabs.all_closed(now=311)
-    t2 = PageTabs()
-    t2.seen("crashed", now=0)
-    t2.seen("x", now=900)
-    t2.bye("x", now=901)                           # the silent crashed tab no longer counts
-    assert t2.all_closed(now=912)
-    t3 = PageTabs()
-    t3.seen("lost-goodbye", now=0)
-    assert not t3.all_closed(now=100)              # a background tab polls about once a minute
-    assert t3.all_closed(now=151)                  # silent too long: closed
-    t3.seen("lost-goodbye", now=160)
-    assert not t3.all_closed(now=161)              # it came back (the page was looked at again)
+    from companion.main import GameIdle
 
     idle = GameIdle(now=0)
     assert idle.update(False, now=60) == 60

@@ -36,8 +36,11 @@ def _raw_pump(src: socket.socket, dst: socket.socket) -> None:
 
 class Proxy:
     def __init__(self, listen_port: int, upstream_port: int, on_exchange: ExchangeFn,
-                 host: str = "127.0.0.1") -> None:
+                 host: str = "127.0.0.1", ready: threading.Event | None = None,
+                 hold_s: float = 180.0) -> None:
         self.host = host
+        self.ready = ready  # set once the upstream server is up; connections made before then wait for it
+        self.hold_s = hold_s
         self.listen_port = listen_port
         self.upstream_port = upstream_port
         self.on_exchange = on_exchange
@@ -53,8 +56,12 @@ class Proxy:
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             # Windows: stop any other process from binding the same port behind our back.
             s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        s.bind((self.host, self.listen_port))
-        s.listen(16)
+        try:
+            s.bind((self.host, self.listen_port))
+            s.listen(16)
+        except OSError:
+            s.close()
+            raise
         self._sock = s
         threading.Thread(target=self._accept_loop, name="proxy-accept", daemon=True).start()
         log.info("proxy listening on %s:%d -> %d", self.host, self.listen_port, self.upstream_port)
@@ -93,6 +100,13 @@ class Proxy:
 
     def _serve(self, client: socket.socket) -> None:
         _set_nodelay(client)
+        if self.ready is not None and not self.ready.is_set():
+            log.info("holding a connection until the mod's server is up")
+            deadline = time.time() + self.hold_s
+            while not self.ready.wait(0.25):
+                if self._stop.is_set() or time.time() > deadline:
+                    client.close()
+                    return
         try:
             upstream = socket.create_connection((self.host, self.upstream_port), timeout=10)
         except OSError as e:

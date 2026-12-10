@@ -11,6 +11,7 @@ Facts sheet keys used here:
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
 SMALL_WIN = 0.015  # 1.5 win-chance points
@@ -21,16 +22,29 @@ def _pts(x: float) -> float:
     return abs(100.0 * x)
 
 
+def _group(label: str) -> tuple[str, int]:
+    """"Strike ×4" -> ("Strike", 4)."""
+    m = re.match(r"^(.*) ×(\d+)$", label)
+    return (m.group(1), int(m.group(2))) if m else (label, 1)
+
+
+def _plural(name: str) -> str:
+    if name.endswith("s"):
+        return name
+    return name + "s" if name[-1:].isalpha() else name + " cards"
+
+
 def factor_phrase(f: dict[str, Any], facts: dict[str, Any], lang: str) -> str:
     k, label = f.get("kind", ""), f["label"]
+    name, n = _group(label)
     if lang == "zh":
         return {
-            "card": f"牌组中的{label}", "relic": f"遗物{label}", "potion": f"药水{label}",
+            "card": f"牌组中的{n}张{name}" if n > 1 else f"牌组中的{name}", "relic": f"遗物{label}", "potion": f"药水{label}",
             "hp": f"你当前的生命值（{facts.get('hp')}/{facts.get('max_hp')}）", "max_hp": f"你的最大生命值（{facts.get('max_hp')}）",
             "gold": f"你的{facts.get('gold')}金币", "hand": f"手牌中的{label}", "power": f"状态{label}",
         }.get(k, label)
     return {
-        "card": f"the {label} in your deck", "relic": f"your {label}", "potion": f"your {label}",
+        "card": f"your {n} {_plural(name)}" if n > 1 else f"the {name} in your deck", "relic": f"your {label}", "potion": f"your {label}",
         "hp": f"your current HP ({facts.get('hp')}/{facts.get('max_hp')})", "max_hp": f"your max HP ({facts.get('max_hp')})",
         "gold": f"your {facts.get('gold')} gold", "hand": f"{label} in your hand", "power": label,
     }.get(k, label)
@@ -42,13 +56,22 @@ def cf_phrase(f: dict[str, Any], facts: dict[str, Any], lang: str) -> str:
     k, label = f.get("kind", ""), f["label"]
     hp, mx = facts.get("hp"), facts.get("max_hp")
     full = hp is None or mx is None or hp < mx
+    many = _group(label)[1] > 1
     if lang == "zh":
-        return {"card": f"没有{label}时", "relic": f"没有{label}时", "potion": f"没有{label}时",
+        return {"card": "没有它们时" if many else "没有它时", "relic": f"没有{label}时", "potion": f"没有{label}时",
                 "hp": "满血时" if full else "半血时", "gold": "没有金币时", "hand": f"手牌中没有{label}时",
                 "power": f"没有{label}时"}.get(k, f"没有{label}时")
-    return {"card": f"without the {label}", "relic": f"without {label}", "potion": f"without {label}",
+    return {"card": "without them" if many else "without it", "relic": f"without {label}", "potion": f"without {label}",
             "hp": "at full HP" if full else "at half HP", "gold": "with no gold",
             "hand": f"without {label} in your hand", "power": f"without {label}"}.get(k, f"without {label}")
+
+def _things(fs: list[dict[str, Any]], facts: dict[str, Any], lang: str) -> str:
+    """Several factors as one phrase; single deck cards share "in your deck": "the A, B and C in your deck"."""
+    if len(fs) > 1 and all(f.get("kind") == "card" and _group(f["label"])[1] == 1 for f in fs):
+        items = _join([f["label"] for f in fs], lang)
+        return f"牌组中的{items}" if lang == "zh" else f"the {items} in your deck"
+    return _join([factor_phrase(f, facts, lang) for f in fs], lang)
+
 
 def _join(items: list[str], lang: str) -> str:
     if lang == "zh":
@@ -96,8 +119,10 @@ def render(facts: dict[str, Any], lang: str = "en") -> str:
     pros = sorted([f for f in facs if sign * float(f["effect"]) > 0], key=lambda f: -abs(float(f["effect"])))[:2]
     if len(pros) == 2 and abs(float(pros[1]["effect"])) < 0.4 * abs(float(pros[0]["effect"])):
         pros = pros[:1]  # name a second reason only when it is of the same order as the first
-    cons = sorted([f for f in facs if sign * float(f["effect"]) < 0], key=lambda f: -abs(float(f["effect"])))[:1]
+    cons = sorted([f for f in facs if sign * float(f["effect"]) < 0], key=lambda f: -abs(float(f["effect"])))[:3]
     cons = [f for f in cons if abs(float(f["effect"])) >= 0.2 * abs(gap)]  # only a counter-pull that matters
+    if cons:  # with reasons for the winner, one counter-pull; without any, the few of the same order
+        cons = cons[:1] if pros else [f for f in cons if abs(float(f["effect"])) >= 0.4 * abs(float(cons[0]["effect"]))]
     if small:  # within noise: naming reasons would explain noise
         pros, cons = [], []
     if pros and abs(float(pros[0]["effect"])) > abs(gap):  # without the top reason the other option would win
@@ -119,7 +144,17 @@ def render(facts: dict[str, Any], lang: str = "en") -> str:
             out.append(f"{winner}更好主要是因为{names}；去掉它们，这个倾向会明显减弱。" if zh else
                        f"{winner[:1].upper() + winner[1:]} comes out ahead mainly because of {names}; "
                        f"without them the preference weakens noticeably.")
-    if cons:
+    if cons and not pros:
+        names = _things(cons, facts, lang)
+        many = len(cons) > 1 or _group(cons[0]["label"])[1] > 1
+        if zh:
+            out.append(f"{names}则有利于{loser}：" + ("去掉其中任何一个" if len(cons) > 1 else "去掉它")
+                       + f"，{winner}的领先都会扩大。")
+        else:
+            out.append(f"{_cap(names)} {'pull' if many else 'pulls'} the other way, towards {loser}: without "
+                       + ("any one of them" if len(cons) > 1 else ("them" if many else "it"))
+                       + f", {winner}'s lead would grow.")
+    elif cons:
         c = cons[0]
         if win:
             out.append(f"{factor_phrase(c, facts, lang)}则有利于{loser}（约 {_pts(float(c['effect'])):.1f} 个百分点）。" if zh else
@@ -135,8 +170,8 @@ def render(facts: dict[str, Any], lang: str = "en") -> str:
         out.append("这么小的差异在模型的误差范围内，可以凭自己的计划决定。" if zh else
                    "A difference this small is within the model's noise, so go with your own plan.")
     elif not pros:
-        out.append("没有哪一张牌、遗物或数值能单独解释这个差异，主要来自整体局面。" if zh else
-                   "No single card, relic or stat explains much of it; it comes from the position as a whole.")
+        out.append(f"{winner}的领先没有某一张牌、遗物或数值特别支撑，主要来自整体局面。" if zh else
+                   f"Nothing in particular stands behind {winner}; its lead comes from the position as a whole.")
     out.extend(facts.get("extras", []))
     return (" " if not zh else "").join(out[:5])
 
@@ -185,34 +220,3 @@ def row_line(lang: str, is_best: bool, vs: str, gap: float, factors: list[Any], 
             parts.append(w(lang, "line_in_favour", ph(pros[0]) if zh else factor_phrase(
                 {"label": pros[0].label, "kind": pros[0].kind}, facts, lang)))
     return ("" if zh else " ").join(parts)
-
-
-MAP_MIN = 0.05  # a change of at least 5 points in the model's pick share is named
-
-
-def map_line(lang: str, row: int, best: int, p: dict[int, float], alt: list[tuple[Any, dict[int, float]]],
-             labels_: dict[int, str], facts: dict[str, Any]) -> str:
-    """One line for a map option: the single change that moves the model's own pick the most.
-
-    ``p``: the model's share of every next node now; ``alt``: (ablation with .label / .kind, the shares after
-    that change). Win chances aren't used on the map: the room itself can't be simulated.
-    """
-    from ..i18n import w
-
-    now = p[row]
-    if row == best:  # the change that lowers the pick's share most
-        cand = min(alt, key=lambda a: a[1][row] - now, default=None)
-        moved = cand is not None and now - cand[1][row] >= MAP_MIN
-    else:  # the change that raises this option's share most
-        cand = max(alt, key=lambda a: a[1][row] - now, default=None)
-        moved = cand is not None and cand[1][row] - now >= MAP_MIN
-    if not moved:
-        return w(lang, "map_nothing")
-    ab, after = cand
-    f = {"label": ab.label, "kind": ab.kind}
-    fp, cf = factor_phrase(f, facts, lang), cf_phrase(f, facts, lang)
-    top = max(after, key=lambda r: after[r])
-    a, b = 100 * now, 100 * after[row]
-    if row == best:
-        return w(lang, "map_flip", fp, cf, labels_[top], a, b) if top != row else w(lang, "map_lean", fp, cf, a, b)
-    return w(lang, "map_other_flip", fp, cf, a, b) if top == row else w(lang, "map_other_lean", fp, cf, a, b)

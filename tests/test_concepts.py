@@ -1,4 +1,4 @@
-"""The game-terms layer: concept tests, their sentences, the run log, the run review and the lessons.
+"""The game-terms layer: concept tests and their sentences, and the deck check.
 
 Run: python -B -m pytest -q tests. Fixtures (mod, recordings, GPU engine) are in conftest.py.
 """
@@ -78,30 +78,6 @@ def _fake_exchange(seq, game, step, ok=True, op="infer"):
     return Exchange(seq, time.time(), time.time(), header, b"\x01\x02frame", reply, req, json.dumps(reply).encode())
 
 
-def test_run_log_is_readable_while_written_and_pruned(tmp_path):
-    from companion.recorder import read_recording
-    from companion.runlog import RunLog, list_runs
-
-    log = RunLog(folder=tmp_path, keep=2)
-    for i in range(5):
-        log.on_exchange(_fake_exchange(i, "g1", i))
-    log.on_exchange(_fake_exchange(9, "g1", 9, ok=False))  # not answered: not logged
-    (path,) = list_runs(tmp_path)
-    got = list(read_recording(path))  # the gzip file has no end marker yet
-    assert [e.header["step"] for e in got] == [0, 1, 2, 3, 4] and got[0].reply["ok"]
-    log.on_exchange(_fake_exchange(10, "g1", 0, op="reset"))  # a new game closes the file
-    assert len(list(read_recording(path))) == 5
-    for g in ("g2", "g3"):
-        time.sleep(1.1)  # file names carry the second
-        log.on_exchange(_fake_exchange(11, g, 0))
-    log.close()
-    runs = list_runs(tmp_path)
-    assert len(runs) == 2 and path not in runs  # the oldest one beyond keep is gone
-    log.set_enabled(False)
-    log.on_exchange(_fake_exchange(12, "g4", 0))
-    assert len(list_runs(tmp_path)) == 2
-
-
 # ---------------------------------------------------------------------- recorded frames
 def _out_of_combat(link, exchanges, limit=6):
     S = link.S
@@ -175,39 +151,8 @@ def test_concept_edits_make_valid_states(link, exchanges):
     assert n
 
 
-def test_review_pairs_each_screen_with_your_choice(link):
-    from companion.recorder import read_recording
-    from whatif import review
-
-    total = 0
-    for p in recording_files():
-        exs = list(read_recording(p))
-        ds = review.decisions(link, exs)
-        total += len(ds)
-        for d in ds:
-            assert 0 <= d.user_row < int(d.frame.n_actions)
-            assert d.top_row not in d.banned
-        # a re-sent screen and a peek don't add decisions
-        live = [e for e in exs if e.op == "infer" and e.frame and (e.reply or {}).get("ok")]
-        if live:
-            peek = replace(live[0], header=dict(live[0].header, peek=True))
-            assert len(review.decisions(link, exs + [peek])) == len(ds)
-            assert len(review.decisions(link, exs[:1] + exs)) == len(ds)
-    if not recording_files():
-        pytest.skip("no recordings")
-    # rewards: taking things in some order isn't a choice; leaving something behind is
-    S = link.S
-    acts = np.zeros((2, max(int(x) for x in S.ActionCol) + 1), np.int32)
-    acts[1, int(S.ActionCol.VERB)] = int(S.Verb.PROCEED)
-    acts[0, int(S.ActionCol.VERB)] = int(S.Verb.PICK_OFFER_CARD)
-    mk = lambda kind, row: review.Decision(None, SimpleNamespace(actions=acts), kind, 0, 1, 1, False, row, {}, set())  # noqa: E731
-    assert not review._real_choice(link, mk("REWARD", 0))
-    assert review._real_choice(link, mk("REWARD", 1))
-    assert review._real_choice(link, mk("CARD_REWARD", 0))
-
-
 # ---------------------------------------------------------------------- GPU
-def test_deck_check_and_why_in_game_terms(link, engine, exchanges):
+def test_deck_check_in_game_terms(link, engine, exchanges):
     from whatif import options
 
     done = 0
@@ -215,40 +160,8 @@ def test_deck_check_and_why_in_game_terms(link, engine, exchanges):
         res = engine.deck(ex, "en")
         assert 0.0 <= res["pwin"] <= 1.0 and res["size"] > 0
         assert all(r["text"] and "{" not in r["text"] for r in res["relies"] + res["wants"])
-        if options.support(link, int(f.kind), int(f.kind_sub)) is None or int(f.n_actions) < 2:
-            continue
-        w = engine.why(ex, None, option=0, settings={"language": "zh"}, cache=False)
-        assert isinstance(w.get("concepts"), list)
-        for c in w["concepts"]:
-            assert c["text"] and "{" not in c["text"] and c["concept"] in concept_text.NAMES["en"]
         done += 1
     if not done:
         pytest.skip("no out-of-combat decision recorded")
 
 
-def test_review_of_a_recorded_run(link, engine):
-    from companion.recorder import read_recording
-    from whatif import review
-
-    files = recording_files()
-    if not files:
-        pytest.skip("no recordings")
-    res = review.review_exchanges(engine, list(read_recording(files[-1])), files[-1].name, "en")
-    assert res["n_decisions"] == res["combat"]["n"] + res["other"]["n"]
-    assert all(x["cost"] >= review.COST_FLAG and x["yours"] != x["model"] for x in res["flagged"])
-    assert res["total_cost"] >= 0
-
-
-def test_lessons_build_on_recordings(link, engine):
-    from whatif import lessons
-
-    files = recording_files()
-    if not files:
-        pytest.skip("no recordings")
-    res = lessons.build(engine, files, None, "en")
-    assert res["n_states"] >= 1 and res["cards"]
-    agree = res["agreement"]
-    if res["n_states"] >= 2:
-        assert agree["tier"] is not None and 0.0 <= agree["rules"] <= 1.0
-    assert all(r["label"] and len(r["by_count"]) == 4 for r in res["rules"])
-    json.dumps(res)  # saved as JSON and sent to the page

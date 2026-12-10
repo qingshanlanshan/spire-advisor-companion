@@ -66,13 +66,29 @@ def option_label(link: ModLink, f: Any, row: int, lang: str) -> str:
     if kind == S.OptionKind.TREASURE_RELIC and ref_r >= 0:
         return _item_name(link, f, ref_t, ref_r, lang)
     if kind == S.OptionKind.EVENT_OPTION:
-        g = f.gvals
-        ev = link.vname("event", g[S.G.EVENT_ID])
-        page = link.vname("event_page", g[S.G.EVENT_PAGE_KEY])
-        title = names.text(link, "events", f"{ev}.pages.{page}.options.{key}.title", lang)
+        if ".options." in key:  # the vocabulary holds the full key: <EVENT>.pages.<PAGE>.options.<OPTION>
+            title = names.text(link, "events", f"{key}.title", lang)
+        else:
+            g = f.gvals
+            ev = link.vname("event", g[S.G.EVENT_ID])
+            page = link.vname("event_page", g[S.G.EVENT_PAGE_KEY])
+            title = names.text(link, "events", f"{ev}.pages.{page}.options.{key}.title", lang)
         if title:
             return title
+        key = key.rsplit(".", 1)[-1]
     return key.replace("_", " ").title() if key not in ("?", "<UNK>") else f"#{row}"
+
+
+def event_title(link: ModLink, f: Any, lang: str) -> str:
+    """The event's name on an event screen ("" if unknown)."""
+    S = link.S
+    try:
+        ev = link.vname("event", int(f.gvals[S.G.EVENT_ID]))
+    except Exception:  # noqa: BLE001
+        return ""
+    if not ev or ev in ("?", "<UNK>"):
+        return ""
+    return names.text(link, "events", f"{ev}.title", lang) or ev.replace("_", " ").title()
 
 
 def action_label(link: ModLink, f: Any, row: int, lang: str = "en") -> str:

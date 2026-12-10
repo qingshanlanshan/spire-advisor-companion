@@ -1,1 +1,3 @@
-"""SpireAdvisor What-If companion."""
+"""SpireAdvisor Companion."""
+
+__version__ = "1.0.0"

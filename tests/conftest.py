@@ -56,11 +56,12 @@ def engine(link):
 
 @pytest.fixture(scope="session")
 def run_exchanges(link):
-    """Screens from the newest logged runs (the page's My runs): local data, like the recordings."""
+    """Screens from the newest runs logged by earlier versions (local data, like the recordings)."""
+    from companion import paths
     from companion.recorder import read_recording
-    from companion.runlog import SUFFIX, runs_dir
 
-    files = sorted(runs_dir().glob("*" + SUFFIX), key=lambda p: p.name)[-3:]
+    d = paths.companion_data_dir()
+    files = sorted((p for sub in ("logs", "runs") for p in (d / sub).glob("*.sarec.gz")), key=lambda p: p.name)[-3:]
     exs = [e for p in files for e in read_recording(p) if e.op == "infer" and e.frame]
     if not exs:
         pytest.skip("no logged runs (play with the companion running)")
