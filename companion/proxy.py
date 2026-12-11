@@ -6,7 +6,9 @@ Every byte is forwarded unchanged. Copies of each (request, reply) pair are hand
 from __future__ import annotations
 
 import collections
+import json
 import logging
+import select
 import socket
 import threading
 import time
@@ -17,6 +19,53 @@ from . import wire
 log = logging.getLogger("companion.proxy")
 
 ExchangeFn = Callable[[bytes, bytes, float, float], None]
+
+# SpireAdvisor 1.9+ checks its port before using a server it didn't start: a hello from client
+# "SpireAdvisor/probe" that must be answered within 0.45 s by a server named "advisor/...". Anything slower
+# counts as another program, and SpireAdvisor then runs its own server on another port, without the companion.
+# While the mod's server is still loading, the relay answers that check itself; nothing else is touched.
+PROBE_CLIENT = "SpireAdvisor/probe"
+STARTING_REPLY = {"ok": True, "server": "advisor/1", "starting": True}
+PEEK_BYTES = 4096
+
+
+def _first_message(client: socket.socket) -> tuple[str, int] | None:
+    """Look at the first message waiting on ``client`` without taking it: ("probe", size), ("other", 0), or
+    None while it hasn't fully arrived."""
+    try:
+        if not select.select([client], [], [], 0)[0]:
+            return None
+        data = client.recv(PEEK_BYTES, socket.MSG_PEEK)
+    except OSError:
+        return "other", 0
+    if not data:
+        return "other", 0  # closed
+    if len(data) < wire.U32.size:
+        return None
+    (n,) = wire.U32.unpack_from(data)
+    size = wire.U32.size + n
+    if size > PEEK_BYTES:
+        return "other", 0
+    if len(data) < size:
+        return None
+    try:
+        header, _ = wire.split_request(data[wire.U32.size:size])
+    except Exception:
+        return "other", 0
+    if header.get("op") == "hello" and header.get("client") == PROBE_CLIENT:
+        return "probe", size
+    return "other", 0
+
+
+def _answer_probe(client: socket.socket, size: int) -> None:
+    try:
+        wire.recv_exact(client, size)
+        body = json.dumps(STARTING_REPLY, separators=(",", ":")).encode("utf-8")
+        client.sendall(wire.U32.pack(len(body)) + body)
+    except OSError:
+        pass
+    finally:
+        client.close()
 
 
 def _set_nodelay(s: socket.socket) -> None:
@@ -101,12 +150,21 @@ class Proxy:
     def _serve(self, client: socket.socket) -> None:
         _set_nodelay(client)
         if self.ready is not None and not self.ready.is_set():
-            log.info("holding a connection until the mod's server is up")
             deadline = time.time() + self.hold_s
-            while not self.ready.wait(0.25):
+            judged = False
+            while not self.ready.wait(0.25 if judged else 0.02):
                 if self._stop.is_set() or time.time() > deadline:
                     client.close()
                     return
+                if not judged:
+                    first = _first_message(client)
+                    if first is not None and first[0] == "probe":
+                        log.info("answered SpireAdvisor's port check while the mod's server loads")
+                        _answer_probe(client, first[1])
+                        return
+                    if first is not None:
+                        judged = True
+                        log.info("holding a connection until the mod's server is up")
         try:
             upstream = socket.create_connection((self.host, self.upstream_port), timeout=10)
         except OSError as e:

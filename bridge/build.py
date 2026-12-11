@@ -72,10 +72,19 @@ def sources() -> list[Path]:
     return sorted(HERE.glob("*.cs"))
 
 
-def up_to_date(dll: Path) -> bool:
-    """Is ``dll`` newer than its sources (so the game, which may have it loaded, needn't get a new one)?"""
+def up_to_date(dll: Path, game: Path | None = None) -> bool:
+    """Is ``dll`` newer than its sources, and than the game files it's compiled against when ``game`` is given
+    (so the game, which may have it loaded, needn't get a new one)?"""
+    deps = list(sources())
+    if game is not None:
+        try:
+            data = data_dir(game)
+        except FileNotFoundError:
+            pass  # building will say so
+        else:
+            deps += [data / r for r in REFS if (data / r).is_file()]
     try:
-        return dll.stat().st_mtime >= max(f.stat().st_mtime for f in sources())
+        return dll.stat().st_mtime >= max(f.stat().st_mtime for f in deps)
     except (OSError, ValueError):
         return False
 

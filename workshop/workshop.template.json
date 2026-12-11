@@ -1,0 +1,9 @@
+{
+  "title": "SpireAdvisor Companion",
+  "description": "",
+  "visibility": "private",
+  "changeNote": "",
+  "tags": ["Quality of Life", "UI"],
+  "dependencies": [3845124339],
+  "contentDescriptors": []
+}

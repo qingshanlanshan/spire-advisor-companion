@@ -1,0 +1,25 @@
+[h1]SpireAdvisor Companion[/h1]
+[url=https://steamcommunity.com/sharedfiles/filedetails/?id=3845124339]SpireAdvisor[/url] tells you the AI's pick. The companion shows [b]why[/b], in a box drawn in the game, using SpireAdvisor's own model.
+
+[list]
+[*][b]Card rewards, events, upgrades and removals:[/b] the reasons for the pick in plain words ("Your deck is short on energy cards; this fills that gap"), and why the other options lose.
+[*][b]Win-chance bars:[/b] how much each choice changes the model's win chance compared with skipping.
+[*][b]Map:[/b] the route the model plans to the boss, the route after each other next room, and why.
+[*][b]Your run:[/b] its top three strengths and weaknesses, whether the deck is ready for this act's elites, and what fights cost in HP against what the model expected.
+[*][b]Deck check:[/b] what the deck relies on, and what the model would add or remove.
+[/list]
+Every part has its own switch under ⚙ in the box. English or 中文. Drag the box anywhere; double-click its top to put it back.
+
+[h2]Requirements[/h2]
+[list]
+[*]Windows 10 or 11.
+[*]SpireAdvisor (made for 1.9.0) and its model files; see its page.
+[/list]
+The companion starts and stops with the game. It runs SpireAdvisor's model with SpireAdvisor's own Python and never changes SpireAdvisor, the game or your saves: SpireAdvisor's advice stays the same.
+
+[h2]Faster on an NVIDIA card (optional)[/h2]
+SpireAdvisor's Python runs the model on the processor. To use an NVIDIA graphics card (about twice as fast), run [b]setup-python.cmd[/b] in this mod's folder (Steam\steamapps\workshop\content\2868840\ and this item's number). It needs Python 3.10 or newer from python.org and downloads about 3 GB.
+
+[h2]Source and help[/h2]
+[url=https://github.com/qingshanlanshan/spire-advisor-companion]github.com/qingshanlanshan/spire-advisor-companion[/url]
+Not affiliated with Mega Crit or the SpireAdvisor author. The reasons are measurements of the model on made-up game states, not proven strategy.

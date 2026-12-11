@@ -36,7 +36,7 @@ log = logging.getLogger("companion")
 GAME_EXE = "SlayTheSpire2.exe"
 # SpireAdvisor versions this companion was tested with; others get a warning on the page (a mod update
 # can change the frame format, which may make Compare / Why? fail; the advice in the game is unaffected).
-TESTED_MOD_VERSIONS = ("1.7.4",)
+TESTED_MOD_VERSIONS = ("1.7.4", "1.9.0")
 
 
 class GameIdle:

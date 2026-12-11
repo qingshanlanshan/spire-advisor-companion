@@ -6,3 +6,5 @@ recordings/
 tests/frames/
 *.log
 bridge/build/
+
+workshop/upload/

@@ -172,6 +172,49 @@ def test_the_relay_holds_early_connections_until_the_mod_server_is_up():
         p.stop()
 
 
+def test_spireadvisors_port_check_is_answered_while_the_mod_server_loads():
+    import json
+    import threading
+
+    from companion import wire
+    from companion.proxy import Proxy
+
+    listen, upstream = _free_port(), _free_port()
+    ready = threading.Event()
+    p = Proxy(listen, upstream, lambda *a: None, ready=ready)
+    p.start()
+    try:
+        # SpireAdvisor 1.9's check: a hello that must be answered by an "advisor/" server within 0.45 s
+        c = socket.create_connection(("127.0.0.1", listen), timeout=5)
+        t0 = time.time()
+        c.sendall(wire.encode_request({"op": "hello", "client": "SpireAdvisor/probe"}))
+        c.settimeout(0.45)
+        prefix, body = wire.read_message(c)
+        assert time.time() - t0 < 0.45
+        assert json.loads(body)["server"].startswith("advisor/")
+        c.close()
+
+        # the game's own hello isn't answered by the relay: it waits for the mod's server, unchanged
+        g = socket.create_connection(("127.0.0.1", listen), timeout=5)
+        hello = wire.encode_request({"op": "hello", "client": "SpireAdvisor/1.9.0"})
+        g.sendall(hello)
+        g.settimeout(0.6)
+        with pytest.raises(socket.timeout):
+            g.recv(1)
+        up = socket.socket()
+        up.bind(("127.0.0.1", upstream))
+        up.listen(1)
+        ready.set()
+        up.settimeout(5)
+        conn, _ = up.accept()
+        conn.settimeout(5)
+        assert wire.recv_exact(conn, len(hello)) == hello
+        for s in (g, conn, up):
+            s.close()
+    finally:
+        p.stop()
+
+
 def test_a_game_started_companion_stops_with_the_game():
     from companion.main import _closed_long_enough
 
@@ -229,6 +272,65 @@ def test_the_check_and_start_commands_run(tmp_path):
     assert r.returncode == 0 and "--with-game" in r.stdout
 
 
+def test_the_workshop_folder(tmp_path, monkeypatch):
+    """What Mega Crit's uploader takes: content, workshop.json and image.png, like SpireAdvisor's own."""
+    import json
+
+    import install
+
+    b = install._bridge()
+    fake = tmp_path / "out" / f"{b.NAME}.dll"
+    fake.parent.mkdir()
+    fake.write_bytes(b"MZ")
+    monkeypatch.setattr(b, "build", lambda game, out: fake)
+    out = tmp_path / "upload"
+    out.mkdir()
+    (out / "old.txt").write_text("x", encoding="utf-8")
+    install.make_workshop(out, tmp_path)
+    content = out / "content"
+    names = {p.name for p in content.iterdir()}
+    assert {f"{install.NAME}.dll", f"{install.NAME}.json", "companion", "whatif", "launch.py",
+            "setup-python.cmd"} <= names
+    assert "uninstall.cmd" not in names and "Start SpireAdvisor + Companion.cmd" not in names  # Steam's job
+    assert not [p for p in content.rglob("*") if p.name == "__pycache__" or p.suffix in (".pyc", ".log")]
+    assert not (out / "old.txt").exists()
+    assert 0 < (out / "image.png").stat().st_size < 1024 * 1024
+    cfg = json.loads((out / "workshop.json").read_text(encoding="utf-8"))
+    assert cfg["visibility"] == "private"  # never public by accident on the first upload
+    assert cfg["dependencies"] == [3845124339]  # SpireAdvisor's Workshop item: subscribing brings it too
+    assert cfg["changeNote"].startswith(f"v{install.version()}")
+    d = cfg["description"]
+    assert "[h1]SpireAdvisor Companion[/h1]" in d and "中文简介" in d and len(d.encode("utf-8")) < 8000
+
+    # after the first upload the uploader's files stay, and Steam's visibility setting is left alone
+    (out / "mod_id.txt").write_text("123", encoding="utf-8")
+    (content / "companion" / "__pycache__").mkdir()
+    install.make_workshop(out, tmp_path)
+    assert (out / "mod_id.txt").read_text(encoding="utf-8") == "123"
+    assert "visibility" not in json.loads((out / "workshop.json").read_text(encoding="utf-8"))
+    assert not (content / "companion" / "__pycache__").exists()
+
+
+def test_the_bridge_is_rebuilt_after_a_game_update(tmp_path):
+    import os
+
+    import install
+
+    b = install._bridge()
+    data = tmp_path / "data_sts2_windows_x86_64"
+    data.mkdir()
+    ref = data / "sts2.dll"
+    ref.write_bytes(b"MZ")
+    dll = tmp_path / f"{b.NAME}.dll"
+    dll.write_bytes(b"MZ")
+    newest = max(f.stat().st_mtime for f in b.sources())
+    os.utime(ref, (newest, newest))
+    os.utime(dll, (newest + 10, newest + 10))
+    assert b.up_to_date(dll, tmp_path)
+    os.utime(ref, (newest + 20, newest + 20))  # Steam updated the game
+    assert not b.up_to_date(dll, tmp_path) and b.up_to_date(dll)
+
+
 def test_the_drop_in_folder(tmp_path, monkeypatch):
     import zipfile
 
@@ -252,7 +354,7 @@ def test_the_drop_in_folder(tmp_path, monkeypatch):
     monkeypatch.setattr(b, "build", lambda game, out: (_ for _ in ()).throw(AssertionError("rebuilt")))
     assert install.assemble(dest, tmp_path) == 0
     # the release zip holds the one folder, to unzip into the game's mods
-    monkeypatch.setattr(b, "up_to_date", lambda dll: False)
+    monkeypatch.setattr(b, "up_to_date", lambda dll, game=None: False)
     monkeypatch.setattr(b, "build", lambda game, out: fake)
     z = install.make_zip(tmp_path / "dist", tmp_path)
     assert z.name == f"{install.NAME}-{install.version()}.zip"

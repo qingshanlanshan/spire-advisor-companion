@@ -1,0 +1,25 @@
+[h1]中文简介[/h1]
+[url=https://steamcommunity.com/sharedfiles/filedetails/?id=3845124339]SpireAdvisor[/url] 告诉你 AI 选什么；伴侣程序用 SpireAdvisor 自己的模型，在游戏里的浮层中说明它[b]为什么[/b]这样选。
+
+[list]
+[*][b]卡牌奖励、事件、升级和删牌：[/b]用文字说明选择的理由（“你的牌组缺能量牌，这张正好补上”），以及其他选项为什么输。
+[*][b]胜率条：[/b]相对于跳过，每个选择让模型估计的胜率变化多少。
+[*][b]地图：[/b]模型到 Boss 的计划路线、先走其他节点时的路线，以及为什么这样走。
+[*][b]这一局：[/b]三大优势和三大弱点、是否准备好面对本幕精英，以及战斗实际损失的生命和模型的预计。
+[*][b]牌组检查：[/b]这副牌依赖什么，模型还想加入或删掉什么。
+[/list]
+每一部分都可以在浮层的 ⚙ 里单独开关。支持中文和英文。浮层可以拖到任意位置，双击顶部回到原位。
+
+[h2]需要[/h2]
+[list]
+[*]Windows 10 或 11。
+[*]SpireAdvisor（适配 1.9.0）及其模型文件，见它的页面。
+[/list]
+伴侣程序随游戏启动和关闭，用 SpireAdvisor 自己的 Python 运行它的模型，不改动 SpireAdvisor、游戏和存档，SpireAdvisor 的建议完全不变。
+
+[h2]用 NVIDIA 显卡加速（可选）[/h2]
+SpireAdvisor 的 Python 用处理器运行模型。想用 NVIDIA 显卡（大约快一倍），运行本模组文件夹（Steam\steamapps\workshop\content\2868840\ 下本物品编号的文件夹）里的 [b]setup-python.cmd[/b]，需要 python.org 的 Python 3.10 或更新版本，下载约 3 GB。
+
+[h2]源码和帮助[/h2]
+[url=https://github.com/qingshanlanshan/spire-advisor-companion]github.com/qingshanlanshan/spire-advisor-companion[/url]
+与 Mega Crit 和 SpireAdvisor 作者无关。这些理由是对模型在构造局面上的测量，不是已被证明的策略。

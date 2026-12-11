@@ -9,11 +9,19 @@ SpireAdvisor's folder is never touched.
 
     python install.py                      build the folder into the game's mods (close the game first)
     python install.py --zip dist           make dist\SpireAdvisorCompanion-<version>.zip, to unzip into mods
+    python install.py --workshop workshop\upload   put the Steam Workshop upload folder together (see below)
     python install.py --game-dir "D:\Games\Slay the Spire 2"   when the game isn't found by itself
     python install.py --uninstall          take the folder out of the game's mods
 
 The game is looked for in every Steam library (any drive); ``--game-dir`` is remembered for later runs. Needs
 only the standard library, and the game installed (the bridge is compiled against the game's own files).
+
+The Workshop folder is what Mega Crit's uploader (github.com/megacrit/sts2-mod-uploader) takes:
+``ModUploader.exe upload -w workshop\upload`` with Steam running, then ``ModUploader.exe status -w
+workshop\upload`` to see whether the upload passed their review. It holds ``content`` (the drop-in folder,
+less the scripts Steam does itself), ``workshop.json`` (from workshop\workshop.template.json and the
+descriptions next to it) and ``image.png``. Upload private first; the uploader's ``mod_id.txt`` and
+``uploaded_content.txt`` stay in the folder between runs and are what later uploads and status checks need.
 """
 from __future__ import annotations
 
@@ -40,6 +48,13 @@ DIRS = ("companion", "whatif")
 FILES = ("launch.py", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "requirements.txt", "setup-python.cmd",
          "setup-python.ps1", "uninstall.cmd", "Start SpireAdvisor + Companion.cmd")
 SKIP = {"__pycache__", ".pytest_cache", "build"}
+# Steam installs and removes Workshop items itself, and keeps their folder out of sight: no uninstall script,
+# no shortcut script.
+WORKSHOP_FILES = tuple(f for f in FILES if f not in ("uninstall.cmd", "Start SpireAdvisor + Companion.cmd"))
+WORKSHOP_SRC = SRC / "workshop"
+WORKSHOP_KEEP = {"mod_id.txt", "uploaded_content.txt", "mod-uploader.log", "previews"}  # the uploader's own
+IMAGE_LIMIT = 1024 * 1024  # Steam's limit for Workshop images
+DESCRIPTION_LIMIT = 8000  # bytes
 SHORTCUT_NAME = "SpireAdvisor Companion.lnk"  # earlier versions' desktop shortcut (the overlay opens the page now)
 OLD_SHORTCUTS = (SHORTCUT_NAME, "SpireAdvisor What-If.lnk")
 OLD_LINK_KEY = r"Software\Classes\spirewhatif"  # an earlier version's link; Chrome would not pass it on
@@ -150,16 +165,16 @@ def version() -> str:
     return str(json.loads((SRC / "bridge" / f"{NAME}.json").read_text(encoding="utf-8"))["version"])
 
 
-def assemble(dest: Path, game: Path) -> int:
+def assemble(dest: Path, game: Path, files: tuple[str, ...] = FILES) -> int:
     """Make ``dest`` the drop-in folder (code, scripts, the bridge built against ``game``); returns the number
     of files written. A dll the running game has loaded can't be replaced: close the game first."""
     dest.mkdir(parents=True, exist_ok=True)
-    want = set(DIRS) | set(FILES) | {f"{NAME}.dll", f"{NAME}.json"}
+    want = set(DIRS) | set(files) | {f"{NAME}.dll", f"{NAME}.json"}
     for p in dest.iterdir():
         if p.name not in want and p.name not in SKIP:
             shutil.rmtree(p) if p.is_dir() else p.unlink()
     n = sum(_sync_dir(SRC / d, dest / d) for d in DIRS)
-    for f in FILES:
+    for f in files:
         s, d = SRC / f, dest / f
         if not s.is_file():
             raise FileNotFoundError(s)
@@ -168,7 +183,7 @@ def assemble(dest: Path, game: Path) -> int:
             n += 1
     b = _bridge()
     dll = dest / f"{NAME}.dll"
-    if not b.up_to_date(dll):
+    if not b.up_to_date(dll, game):  # also after a game update: compiled against the game's own files
         with tempfile.TemporaryDirectory() as tmp:
             built = b.build(game, Path(tmp))
             try:
@@ -196,6 +211,45 @@ def make_zip(out_dir: Path, game: Path) -> Path:
     return out
 
 
+def workshop_config(version: str, published: bool) -> dict:
+    """workshop.json for the uploader: the template, the descriptions (English, then Chinese) and the change
+    note. Before the first upload it is private; after that its visibility is left as set on Steam."""
+    cfg = json.loads((WORKSHOP_SRC / "workshop.template.json").read_text(encoding="utf-8"))
+    parts = [(WORKSHOP_SRC / f"description_{lang}.txt").read_text(encoding="utf-8").strip() for lang in ("en", "zh")]
+    cfg["description"] = "\n\n".join(parts).replace("{version}", version)
+    if len(cfg["description"].encode("utf-8")) > DESCRIPTION_LIMIT:
+        raise SystemExit(f"The Workshop description is over {DESCRIPTION_LIMIT} bytes; shorten workshop\\description_*.txt.")
+    note = WORKSHOP_SRC / "changenote.txt"
+    cfg["changeNote"] = f"v{version}" + (": " + note.read_text(encoding="utf-8").strip() if note.is_file() else "")
+    if published:
+        cfg.pop("visibility", None)  # leave it as it is on Steam
+    else:
+        cfg["visibility"] = "private"
+    return cfg
+
+
+def make_workshop(out: Path, game: Path) -> Path:
+    """Put the uploader's workspace together in ``out``; the uploader's own files there are kept."""
+    out.mkdir(parents=True, exist_ok=True)
+    for p in out.iterdir():
+        if p.name not in WORKSHOP_KEEP | {"content", "workshop.json", "image.png"}:
+            shutil.rmtree(p) if p.is_dir() else p.unlink()
+    content = out / "content"
+    assemble(content, game, WORKSHOP_FILES)
+    for p in sorted(content.rglob("*"), reverse=True):  # nothing left over from running or testing
+        if p.name == "__pycache__" and p.is_dir():
+            shutil.rmtree(p)
+        elif p.is_file() and p.suffix in (".pyc", ".pyo", ".log"):
+            p.unlink()
+    image = WORKSHOP_SRC / "images" / "cover.png"
+    if image.stat().st_size >= IMAGE_LIMIT:
+        raise SystemExit(f"{image} is over 1 MB, Steam's limit for Workshop images.")
+    shutil.copy2(image, out / "image.png")
+    cfg = workshop_config(version(), published=(out / "mod_id.txt").is_file())
+    (out / "workshop.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return out
+
+
 def remove_old_parts(game: Path | None) -> list[str]:
     """Take out what earlier versions installed: the bridge's own folder, the desktop shortcut, the link."""
     done = []
@@ -219,6 +273,8 @@ def remove_old_parts(game: Path | None) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--zip", type=Path, metavar="DIR", help="make a release zip in DIR instead of installing")
+    ap.add_argument("--workshop", type=Path, metavar="DIR",
+                    help="put the Steam Workshop upload folder together in DIR instead of installing")
     ap.add_argument("--game-dir", help="the game's folder (the one with SlayTheSpire2.exe), if it isn't found")
     ap.add_argument("--uninstall", action="store_true", help="take the folder out of the game's mods")
     args = ap.parse_args(argv)
@@ -250,6 +306,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.zip:
         print(f"Made {make_zip(args.zip, game)}: unzip it into the game's mods folder.")
+        return 0
+    if args.workshop:
+        out = make_workshop(args.workshop, game)
+        print(f"Made the Workshop upload folder {out}. With Steam running, upload it with Mega Crit's uploader:\n"
+              f'  ModUploader.exe upload -w "{out}"\n'
+              f'and see whether it passed their review with:  ModUploader.exe status -w "{out}"')
         return 0
     if paths.remembered_game_dir() is None:
         paths.remember_game_dir(game)
