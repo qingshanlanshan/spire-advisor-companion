@@ -272,27 +272,35 @@ def test_the_check_and_start_commands_run(tmp_path):
     assert r.returncode == 0 and "--with-game" in r.stdout
 
 
+def _fake_builds(tmp_path, monkeypatch, b):
+    """Stand-ins for the two builds of the bridge: the GitHub one refers to Process (it starts the companion),
+    the Workshop one doesn't."""
+    full_dll, box_dll = tmp_path / "out" / "full.dll", tmp_path / "out" / "box.dll"
+    full_dll.parent.mkdir(exist_ok=True)
+    full_dll.write_bytes(b"MZ\x00Process\x00ProcessStartInfo\x00")
+    box_dll.write_bytes(b"MZ\x00Box\x00")
+    monkeypatch.setattr(b, "build", lambda game, out, box=False: box_dll if box else full_dll)
+    return full_dll, box_dll
+
+
 def test_the_workshop_folder(tmp_path, monkeypatch):
-    """What Mega Crit's uploader takes: content, workshop.json and image.png, like SpireAdvisor's own."""
+    """What Mega Crit's uploader takes: content, workshop.json and image.png. The content is the box only:
+    Mega Crit's review turns down mods that start programs or ship code other than C# and GDScript."""
     import json
 
     import install
 
     b = install._bridge()
-    fake = tmp_path / "out" / f"{b.NAME}.dll"
-    fake.parent.mkdir()
-    fake.write_bytes(b"MZ")
-    monkeypatch.setattr(b, "build", lambda game, out: fake)
+    _fake_builds(tmp_path, monkeypatch, b)
     out = tmp_path / "upload"
     out.mkdir()
     (out / "old.txt").write_text("x", encoding="utf-8")
     install.make_workshop(out, tmp_path)
     content = out / "content"
-    names = {p.name for p in content.iterdir()}
-    assert {f"{install.NAME}.dll", f"{install.NAME}.json", "companion", "whatif", "launch.py",
-            "setup-python.cmd"} <= names
-    assert "uninstall.cmd" not in names and "Start SpireAdvisor + Companion.cmd" not in names  # Steam's job
-    assert not [p for p in content.rglob("*") if p.name == "__pycache__" or p.suffix in (".pyc", ".log")]
+    assert {p.name for p in content.iterdir()} == {f"{install.NAME}.dll", f"{install.NAME}.json", "LICENSE"}
+    assert b.scan(content / f"{install.NAME}.dll") == []  # the build that starts nothing
+    man = json.loads((content / f"{install.NAME}.json").read_text(encoding="utf-8"))
+    assert man["id"] == install.NAME and man["version"] == install.version() and "add-on" in man["description"]
     assert not (out / "old.txt").exists()
     assert 0 < (out / "image.png").stat().st_size < 1024 * 1024
     cfg = json.loads((out / "workshop.json").read_text(encoding="utf-8"))
@@ -301,14 +309,33 @@ def test_the_workshop_folder(tmp_path, monkeypatch):
     assert cfg["changeNote"].startswith(f"v{install.version()}")
     d = cfg["description"]
     assert "[h1]SpireAdvisor Companion[/h1]" in d and "中文简介" in d and len(d.encode("utf-8")) < 8000
+    assert d.count("Install add-on.cmd") == 2 and d.count("SpireAdvisorCompanion-Addon") == 2  # both languages
 
     # after the first upload the uploader's files stay, and Steam's visibility setting is left alone
     (out / "mod_id.txt").write_text("123", encoding="utf-8")
-    (content / "companion" / "__pycache__").mkdir()
+    (content / "launch.py").write_text("x", encoding="utf-8")  # left from an earlier version's upload
     install.make_workshop(out, tmp_path)
     assert (out / "mod_id.txt").read_text(encoding="utf-8") == "123"
     assert "visibility" not in json.loads((out / "workshop.json").read_text(encoding="utf-8"))
-    assert not (content / "companion" / "__pycache__").exists()
+    assert not (content / "launch.py").exists()
+
+
+def test_the_workshop_build_starts_nothing():
+    """Both builds of the bridge, compiled against the installed game: the Workshop one refers to nothing Mega
+    Crit's review turns down (starting programs, native code, loading code); the GitHub one starts the companion."""
+    import tempfile
+
+    import install
+
+    b = install._bridge()
+    game = b.game_dir()
+    if game is None or b.csc_path() is None:
+        pytest.skip("the game or the C# compiler isn't installed")
+    with tempfile.TemporaryDirectory() as tmp:
+        box = b.build(game, Path(tmp) / "box", box=True)
+        full = b.build(game, Path(tmp) / "full")
+        assert b.scan(box) == []
+        assert "Process" in b.scan(full)
 
 
 def test_the_bridge_is_rebuilt_after_a_game_update(tmp_path):
@@ -337,10 +364,7 @@ def test_the_drop_in_folder(tmp_path, monkeypatch):
     import install
 
     b = install._bridge()
-    fake = tmp_path / "out" / f"{b.NAME}.dll"
-    fake.parent.mkdir()
-    fake.write_bytes(b"MZ")
-    monkeypatch.setattr(b, "build", lambda game, out: fake)
+    _fake_builds(tmp_path, monkeypatch, b)
     dest = tmp_path / "mods" / install.NAME
     dest.mkdir(parents=True)
     (dest / "companion.cfg").write_text("old", encoding="utf-8")  # an earlier version's file: removed
@@ -350,17 +374,146 @@ def test_the_drop_in_folder(tmp_path, monkeypatch):
             "setup-python.cmd", "uninstall.cmd"} <= names and "companion.cfg" not in names
     assert "bridge" not in names and "tests" not in names and "install.py" not in names
     assert not list(dest.rglob("__pycache__")) and not (dest / "settings.local.json").exists()
+    assert "Process" in b.scan(dest / f"{b.NAME}.dll")  # the build that starts the companion
     # up to date: nothing copied or built again (the running game may have the dll loaded)
-    monkeypatch.setattr(b, "build", lambda game, out: (_ for _ in ()).throw(AssertionError("rebuilt")))
+    real_build = b.build
+    monkeypatch.setattr(b, "build", lambda game, out, box=False: (_ for _ in ()).throw(AssertionError("rebuilt")))
     assert install.assemble(dest, tmp_path) == 0
-    # the release zip holds the one folder, to unzip into the game's mods
+    # the release zips: the one folder, to unzip into the game's mods; and the add-on, for the Workshop's box
+    monkeypatch.setattr(b, "build", real_build)
     monkeypatch.setattr(b, "up_to_date", lambda dll, game=None: False)
-    monkeypatch.setattr(b, "build", lambda game, out: fake)
-    z = install.make_zip(tmp_path / "dist", tmp_path)
-    assert z.name == f"{install.NAME}-{install.version()}.zip"
-    with zipfile.ZipFile(z) as f:
+    full, add = install.make_zip(tmp_path / "dist", tmp_path)
+    assert full.name == f"{install.NAME}-{install.version()}.zip"
+    with zipfile.ZipFile(full) as f:
         tops = {n.split("/")[0] for n in f.namelist()}
         assert tops == {install.NAME} and f"{install.NAME}/launch.py" in f.namelist()
+    assert add.name == f"{install.NAME}-Addon-{install.version()}.zip"
+    with zipfile.ZipFile(add) as f:
+        names = f.namelist()
+        top = f"{install.NAME}-Addon"
+        assert {n.split("/")[0] for n in names} == {top}
+        for want in ("Install add-on.cmd", "Uninstall add-on.cmd", "addon.py", "launch.py", "setup-python.cmd",
+                     "README.md", "companion/main.py", "whatif/runner.py"):
+            assert f"{top}/{want}" in names, want
+        assert not [n for n in names if n.endswith(".dll") or "__pycache__" in n or n.endswith(".pyc")]
+
+
+def test_the_add_on_helper_starts_the_companion_once_per_game():
+    import launch
+
+    games = iter([0, 100, 100, 100, 100, 0, 200, 200])
+    heard, started, listened = {100: 100, 200: 200}, [], []
+    companion = {"up": False}
+
+    def listen(port, wait):
+        listened.append(port)
+        return heard.get(last["pid"], 0)
+
+    last = {"pid": 0}
+
+    def find():
+        last["pid"] = next(games)
+        return last["pid"]
+
+    def start(pid, folder):
+        started.append(pid)
+
+    launch.watch(47802, 47801, rounds=8, find_game=find, listen=listen, start=start,
+                 running=lambda port: companion["up"], sleep=lambda s: None)
+    # game 100: heard once, started once, then left alone (quitting the companion keeps it off for this game);
+    # game 200 after a restart of the game: started again
+    assert started == [100, 200]
+    assert listened == [47802, 47802]
+    # while the companion runs, the bridge port is left to it
+    games = iter([300, 300])
+    started.clear()
+    listened.clear()
+    companion["up"] = True
+    launch.watch(47802, 47801, rounds=2, find_game=lambda: next(games), listen=listen, start=start,
+                 running=lambda port: companion["up"], sleep=lambda s: None)
+    assert started == [] and listened == []
+
+
+def test_the_add_on_helper_hears_the_box():
+    import json
+    import threading
+
+    import launch
+
+    port = _free_port()
+
+    answer = []
+
+    def send():
+        time.sleep(0.3)
+        u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        u.settimeout(3)
+        u.sendto(b"junk", ("127.0.0.1", port))
+        u.sendto(json.dumps({"v": 1, "pid": 4242, "open": [], "bye": True}).encode(), ("127.0.0.1", port))
+        u.sendto(json.dumps({"v": 1, "pid": 4242, "open": [], "box": {"ok": 1, "have": 0}}).encode(),
+                 ("127.0.0.1", port))
+        answer.append(u.recvfrom(100))
+        u.close()
+
+    t = threading.Thread(target=send, daemon=True)
+    t.start()
+    assert launch.listen_for_box(port, 3.0) == 4242
+    t.join(5)
+    # answered from the bridge port, as the companion does: the box then shows no note about the add-on
+    assert answer and answer[0][0] == b"SACK 0\n" and answer[0][1][1] == port
+    assert launch.listen_for_box(port, 0.2) == 0  # nothing said
+    held = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        held.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    held.bind(("127.0.0.1", port))
+    try:
+        assert launch.listen_for_box(port, 0.2) == 0  # the companion has the port
+    finally:
+        held.close()
+    import os
+    assert (Path(launch.game_dir_of(os.getpid())) / "python.exe").is_file()  # this process's own folder
+
+
+def test_the_add_on_installer(tmp_path, monkeypatch):
+    import addon
+
+    key = r"Software\SpireAdvisorCompanionTest\Run"
+    monkeypatch.setattr(addon, "RUN_KEY", key)
+    monkeypatch.setattr(addon, "START_MENU", tmp_path / "Start Menu")
+    monkeypatch.setattr(addon, "game_running", lambda: False)
+    monkeypatch.setattr(addon, "pick_pythonw", lambda: Path(sys.executable))
+    monkeypatch.setattr(addon, "stop_helper", lambda: False)
+    started = []
+    monkeypatch.setattr(addon, "start_helper", lambda pyw, folder: started.append(folder))
+    folder = tmp_path / "addon"
+    try:
+        done = addon.install(folder=folder)
+        assert (folder / "launch.py").is_file() and (folder / "companion" / "main.py").is_file()
+        assert (folder / "Install add-on.cmd").is_file() and not list(folder.rglob("__pycache__"))
+        assert addon.autostart() == addon.helper_command(Path(sys.executable), folder)
+        assert "--watch" in addon.autostart() and str(folder / "launch.py") in addon.autostart()
+        assert started == [folder] and any("starts with Windows" in d for d in done)
+        assert (tmp_path / "Start Menu" / addon.SHORTCUT).is_file()
+        # again, without starting with Windows: the entry goes
+        addon.install(folder=folder, start_with_windows=False, start_menu=False)
+        assert addon.autostart() == ""
+        # nothing runs while the game is open (the companion may be running from the folder)
+        monkeypatch.setattr(addon, "game_running", lambda: True)
+        with pytest.raises(SystemExit):
+            addon.install(folder=folder)
+        monkeypatch.setattr(addon, "game_running", lambda: False)
+        addon.install(folder=folder)
+        addon.uninstall(folder=folder)
+        assert addon.autostart() == "" and not folder.exists()
+        assert not (tmp_path / "Start Menu" / addon.SHORTCUT).exists()
+    finally:
+        import winreg
+
+        for k in (key, r"Software\SpireAdvisorCompanionTest"):
+            try:
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, k)
+            except OSError:
+                pass
 
 
 def test_settings_live_in_the_data_folder(tmp_path, monkeypatch):
@@ -376,3 +529,17 @@ def test_settings_live_in_the_data_folder(tmp_path, monkeypatch):
     f.write_text("{}", encoding="utf-8")
     assert paths.settings_file().read_text(encoding="utf-8") == "{}"  # not again
     assert paths.recordings_dir() == tmp_path / "data" / "recordings"
+
+
+def test_the_game_check_reads_any_console_encoding():
+    """tasklist answers in the console's code page (GBK on Chinese Windows); in Python's UTF-8 mode (the
+    companion's) reading that as text failed when the game was closed, and the companion crashed at the end of
+    every game. Both checks must answer True or False whatever the language."""
+    if sys.platform != "win32":
+        pytest.skip("Windows only")
+    root = Path(__file__).resolve().parents[1]
+    for code in ("import companion.main as m; print(m._game_running())",
+                 "import addon; print(addon.game_running())"):
+        r = subprocess.run([sys.executable, "-X", "utf8", "-B", "-c", code], cwd=root, capture_output=True,
+                           timeout=60)
+        assert r.returncode == 0 and r.stdout.strip() in (b"True", b"False"), (code, r.stderr[-300:])

@@ -1,1 +1,1 @@
-Works with SpireAdvisor 1.9.0 and the game's v0.115.0.
+The Workshop item is now only the in-game box, which starts no programs; the Companion add-on from GitHub fills it.

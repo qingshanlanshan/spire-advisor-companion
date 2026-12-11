@@ -1,14 +1,19 @@
 // SpireAdvisorCompanion (the mod in our drop-in folder): starts SpireAdvisor Companion with the game (the way
 // SpireAdvisor starts its own server), tells it which game screens are open (the deck view, the map, ...), so it
-// can show the right panel, and draws its box in the game (Box.cs). It does nothing unless SpireAdvisor itself is loaded: its manifest depends on SpireAdvisor, so the game
+// can show the right panel, and draws its box in the game (Box.cs).
+// Built twice (bridge/build.py): for the GitHub drop-in folder, and with BOX defined for the Steam Workshop, whose
+// rules let no mod start programs. That one leaves out everything that starts the companion: the add-on from
+// GitHub starts it instead, and the box says how to get the add-on while it isn't running (Notice.cs). It does nothing unless SpireAdvisor itself is loaded: its manifest depends on SpireAdvisor, so the game
 // loads it right after SpireAdvisor and not at all without it, and it checks again here.
 // Read-only: it only looks at which screens are visible, sends a short UDP message to 127.0.0.1 a few times a
 // second, and reads the box the companion sends back. It changes nothing in the game or in other mods.
 // Written for the C# 5 compiler that ships with Windows (no .NET SDK needed); built by bridge/build.py.
 using System;
 using System.Collections.Generic;
+#if !BOX
 using System.Diagnostics;
 using System.IO;
+#endif
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
@@ -74,7 +79,11 @@ namespace SpireAdvisorCompanion
                 GD.PrintErr(Tag + "not started: " + e.Message);
                 return;
             }
+#if BOX
+            Notice.Start();
+#else
             StartCompanion();
+#endif
         }
 
         static bool AdvisorLoaded()
@@ -86,6 +95,7 @@ namespace SpireAdvisorCompanion
             return false;
         }
 
+#if !BOX
         // ------------------------------------------------------------------ the companion
         static string ModDir()
         {
@@ -155,6 +165,7 @@ namespace SpireAdvisorCompanion
             t.IsBackground = true;
             t.Start();
         }
+#endif
 
         // The game is closing: tell the companion, so one the game started stops right away (it also notices
         // on its own a few seconds after the game is gone, e.g. after a crash).
@@ -240,6 +251,9 @@ namespace SpireAdvisorCompanion
             {
                 if (byeSent) return;
                 Receive();
+#if BOX
+                Notice.Frame();
+#endif
                 Box.Frame();
                 ulong now = Time.GetTicksMsec();
                 if (now - lastCheck < CheckMs) return;

@@ -29,6 +29,9 @@ namespace SpireAdvisorCompanion
         public static string Error = "";  // why the box can't be drawn ("" while it can)
         public static long Have;  // the version of the box the companion sent last (complete)
         public static Action<string> Send;  // a message to the companion: the inside of a JSON object
+        public static Action<string> Local;  // clicks on ids starting "sac:", handled in the game (Notice.cs)
+
+        static bool local;  // showing a box made in the game (the companion isn't heard), not one it sent
 
         static Dictionary<string, object> model;
         static bool dirty;
@@ -75,6 +78,12 @@ namespace SpireAdvisorCompanion
             string[] f = Encoding.ASCII.GetString(data, 0, nl).Split(' ');
             if (f.Length < 2) return;
             heardAt = Time.GetTicksMsec();
+            if (local)  // the companion is here: its own box replaces the one made in the game
+            {
+                local = false;
+                model = new Dictionary<string, object>();
+                dirty = true;
+            }
             if (f[0] != "SACB" || f.Length < 4) return;
             long ver = long.Parse(f[1], CultureInfo.InvariantCulture);
             int part = int.Parse(f[2], CultureInfo.InvariantCulture), parts = int.Parse(f[3], CultureInfo.InvariantCulture);
@@ -109,6 +118,28 @@ namespace SpireAdvisorCompanion
             dirty = true;
         }
 
+        // Has anything come from the companion since the game started?
+        public static bool Heard()
+        {
+            return heardAt > 0;
+        }
+
+        // Show a box made in the game, while the companion isn't heard (the same blocks it sends).
+        public static void ShowLocal(Dictionary<string, object> m)
+        {
+            if (heardAt > 0 && !local) return;
+            model = m;
+            local = true;
+            dirty = true;
+        }
+
+        public static void HideLocal()
+        {
+            if (!local) return;
+            model = new Dictionary<string, object>();
+            dirty = true;
+        }
+
         // What the mod tells the companion about the box, in each of its messages.
         public static string State()
         {
@@ -130,7 +161,7 @@ namespace SpireAdvisorCompanion
                     if (addTries > 300) throw new InvalidOperationException("the box couldn't be added to the game's scene");
                     return;
                 }
-                bool show = Bool(model, "show") && Time.GetTicksMsec() - heardAt < SilentMs;
+                bool show = Bool(model, "show") && (local || Time.GetTicksMsec() - heardAt < SilentMs);
                 if (!show)
                 {
                     if (cur != null && cur.Panel.Visible) cur.Panel.Visible = false;
@@ -324,8 +355,13 @@ namespace SpireAdvisorCompanion
                     Click c = At(p, pressAt);
                     if (c != null)
                     {
-                        if (c == At(p, m)) Tell("\"ev\":\"act\",\"id\":" + MiniJson.Quote(c.Id) + ",\"ver\":" +
-                                                p.Ver.ToString(CultureInfo.InvariantCulture));
+                        if (c != At(p, m)) { }
+                        else if (c.Id.StartsWith("sac:", StringComparison.Ordinal))
+                        {
+                            if (Local != null) Local(c.Id);
+                        }
+                        else Tell("\"ev\":\"act\",\"id\":" + MiniJson.Quote(c.Id) + ",\"ver\":" +
+                                  p.Ver.ToString(CultureInfo.InvariantCulture));
                     }
                     else if (OnTop(p, m))
                     {

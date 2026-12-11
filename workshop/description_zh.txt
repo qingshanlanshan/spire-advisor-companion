@@ -10,15 +10,24 @@
 [/list]
 每一部分都可以在浮层的 ⚙ 里单独开关。支持中文和英文。浮层可以拖到任意位置，双击顶部回到原位。
 
+[h2]两部分：这个浮层，和 GitHub 上的附加程序[/h2]
+这个创意工坊物品只是游戏里的浮层，内容来自伴侣程序的[b]附加程序[/b]，它在游戏旁边运行 SpireAdvisor 的模型。创意工坊规定模组不能启动其他程序，所以附加程序从 GitHub 下载：
+[olist]
+[*]订阅本物品和 SpireAdvisor，先启动一次游戏，让 SpireAdvisor 装好它的 Python。
+[*]从[url=https://github.com/qingshanlanshan/spire-advisor-companion/releases/latest]发布页面[/url]下载 [b]SpireAdvisorCompanion-Addon[/b]（.zip），解压到任意位置，运行 [b]Install add-on.cmd[/b]。
+[*]询问是否随游戏启动时选“是”：之后一个小助手随 Windows 启动，每次启动游戏时自动启动伴侣程序，关闭游戏时伴侣程序也会退出。选“否”的话，玩之前从开始菜单启动“SpireAdvisor Companion”。
+[/olist]
+附加程序运行之前，浮层会提示去哪里下载，并有打开下载页面的按钮。想只下载一次？同一个发布页面也有完整版：一个放进游戏 mods 文件夹的文件夹，不需要本物品。
+
 [h2]需要[/h2]
 [list]
 [*]Windows 10 或 11。
 [*]SpireAdvisor（适配 1.9.0）及其模型文件，见它的页面。
 [/list]
-伴侣程序随游戏启动和关闭，用 SpireAdvisor 自己的 Python 运行它的模型，不改动 SpireAdvisor、游戏和存档，SpireAdvisor 的建议完全不变。
+附加程序用 SpireAdvisor 自己的 Python 运行它的模型，不改动 SpireAdvisor、游戏和存档，SpireAdvisor 的建议完全不变。这个浮层不启动任何程序，只在你自己的电脑上和附加程序通信。
 
 [h2]用 NVIDIA 显卡加速（可选）[/h2]
-SpireAdvisor 的 Python 用处理器运行模型。想用 NVIDIA 显卡（大约快一倍），运行本模组文件夹（Steam\steamapps\workshop\content\2868840\ 下本物品编号的文件夹）里的 [b]setup-python.cmd[/b]，需要 python.org 的 Python 3.10 或更新版本，下载约 3 GB。
+SpireAdvisor 的 Python 用处理器运行模型。想用 NVIDIA 显卡（大约快一倍），运行附加程序文件夹里的 [b]setup-python.cmd[/b]，需要 python.org 的 Python 3.10 或更新版本，下载约 3 GB。
 
 [h2]源码和帮助[/h2]
 [url=https://github.com/qingshanlanshan/spire-advisor-companion]github.com/qingshanlanshan/spire-advisor-companion[/url]

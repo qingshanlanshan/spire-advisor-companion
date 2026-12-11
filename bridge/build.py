@@ -4,12 +4,18 @@ It is compiled with the C# compiler that ships with Windows (.NET Framework 4), 
 assemblies, so no SDK is needed. install.py puts it in the drop-in folder (``<game>/mods/SpireAdvisorCompanion``)
 with the companion; SpireAdvisor's folder is never touched.
 
-    python bridge/build.py [--game <folder>]    builds bridge/build/SpireAdvisorCompanion.dll
+It is built two ways: for the GitHub drop-in folder (it starts the companion with the game), and with ``--box``
+for the Steam Workshop, whose rules let no mod start programs or call native code: that one only draws the box,
+and the add-on from GitHub starts the companion (see Notice.cs). ``scan`` checks a built dll for what Mega Crit's
+review turns down.
+
+    python bridge/build.py [--game <folder>] [--box]    builds bridge/build/[box/]SpireAdvisorCompanion.dll
 """
 from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -49,7 +55,20 @@ def data_dir(game: Path) -> Path:
     raise FileNotFoundError(f"the game's sts2.dll was not found under {game}")
 
 
-def build(game: Path, out_dir: Path) -> Path:
+# What Mega Crit's review rejects (megacrit.com/sts2-mod-rules), as names in a dll's metadata: starting or stopping
+# programs, native code, and loading or making code at runtime. The Workshop build must have none of them.
+FORBIDDEN = ("Process", "ProcessStartInfo", "DllImportAttribute", "NativeLibrary", "Marshal", "LoadFrom",
+             "LoadFile", "DynamicMethod", "AssemblyBuilder", "TypeBuilder", "LoadResourcePack")
+
+
+def scan(dll: Path) -> list[str]:
+    """The forbidden names a built dll refers to (none for the Workshop build). Names in .NET metadata are
+    stored once each, ending in a zero byte, so a whole name is matched, not a part of a longer one."""
+    data = dll.read_bytes()
+    return [n for n in FORBIDDEN if re.search(rb"\x00" + n.encode("ascii") + rb"\x00", data)]
+
+
+def build(game: Path, out_dir: Path, box: bool = False) -> Path:
     csc = csc_path()
     if csc is None:
         raise FileNotFoundError("the C# compiler of .NET Framework 4 (csc.exe) was not found")
@@ -57,7 +76,7 @@ def build(game: Path, out_dir: Path) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / f"{NAME}.dll"
     cmd = [str(csc), "/nologo", "/noconfig", "/nostdlib+", "/target:library", "/optimize+", "/warn:0",
-           "/codepage:65001", f"/out:{out}", *[f"/reference:{data / r}" for r in REFS if (data / r).is_file()],
+           "/codepage:65001", f"/out:{out}", *(["/define:BOX"] if box else []), *[f"/reference:{data / r}" for r in REFS if (data / r).is_file()],
            *[str(f) for f in sources()]]
     r = subprocess.run(cmd, capture_output=True, timeout=120,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -68,7 +87,7 @@ def build(game: Path, out_dir: Path) -> Path:
 
 
 def sources() -> list[Path]:
-    """The mod's C# files: the bridge, the box drawn in the game, the JSON reader."""
+    """The mod's C# files: the bridge, the box drawn in the game, the JSON reader, the Workshop build's notice."""
     return sorted(HERE.glob("*.cs"))
 
 
@@ -92,13 +111,18 @@ def up_to_date(dll: Path, game: Path | None = None) -> bool:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--game", type=Path, help="game folder (default: found through Steam)")
+    ap.add_argument("--box", action="store_true", help="the Steam Workshop build (draws the box, starts nothing)")
     args = ap.parse_args(argv)
     game = args.game or game_dir()
     if game is None:
         print("Slay the Spire 2 was not found in your Steam libraries; pass --game <folder>.")
         return 1
-    print("built", build(game, HERE / "build"))
-    return 0
+    out = build(game, HERE / "build" / ("box" if args.box else ""), box=args.box)
+    print("built", out)
+    bad = scan(out)
+    if bad:
+        print("refers to", ", ".join(bad), "(fine for GitHub; the Workshop build must not)")
+    return 1 if args.box and bad else 0
 
 
 if __name__ == "__main__":

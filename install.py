@@ -1,4 +1,4 @@
-r"""Put the drop-in folder together: into the game's mods (to play from this checkout), or as a release zip.
+r"""Put the drop-in folder together: into the game's mods (to play from this checkout), or as release zips.
 
 The drop-in folder, ``<game>\mods\SpireAdvisorCompanion``, is all a player needs: the bridge mod
 (SpireAdvisorCompanion.dll and .json; the game loads it right after SpireAdvisor, and not at all without it) and
@@ -8,7 +8,7 @@ folder while playing: settings, logs and caches go to ``%LOCALAPPDATA%\SpireAdvi
 SpireAdvisor's folder is never touched.
 
     python install.py                      build the folder into the game's mods (close the game first)
-    python install.py --zip dist           make dist\SpireAdvisorCompanion-<version>.zip, to unzip into mods
+    python install.py --zip dist           make the release zips in dist (below)
     python install.py --workshop workshop\upload   put the Steam Workshop upload folder together (see below)
     python install.py --game-dir "D:\Games\Slay the Spire 2"   when the game isn't found by itself
     python install.py --uninstall          take the folder out of the game's mods
@@ -16,12 +16,20 @@ SpireAdvisor's folder is never touched.
 The game is looked for in every Steam library (any drive); ``--game-dir`` is remembered for later runs. Needs
 only the standard library, and the game installed (the bridge is compiled against the game's own files).
 
+There are two ways to get the companion, and two zips for GitHub's release page:
+- ``SpireAdvisorCompanion-<version>.zip``: the drop-in folder, to unzip into the game's mods. Its bridge starts
+  the companion with the game.
+- ``SpireAdvisorCompanion-Addon-<version>.zip``: the add-on, for players who got the box from the Steam Workshop
+  (whose rules let no mod start programs). "Install add-on.cmd" in it sets up a helper that starts the
+  companion when the game starts (addon.py).
+
 The Workshop folder is what Mega Crit's uploader (github.com/megacrit/sts2-mod-uploader) takes:
 ``ModUploader.exe upload -w workshop\upload`` with Steam running, then ``ModUploader.exe status -w
-workshop\upload`` to see whether the upload passed their review. It holds ``content`` (the drop-in folder,
-less the scripts Steam does itself), ``workshop.json`` (from workshop\workshop.template.json and the
-descriptions next to it) and ``image.png``. Upload private first; the uploader's ``mod_id.txt`` and
-``uploaded_content.txt`` stay in the folder between runs and are what later uploads and status checks need.
+workshop\upload`` to see whether the upload passed their review. It holds ``content`` (only the box: the bridge
+built without anything that starts programs, its manifest, the licence), ``workshop.json`` (from
+workshop\workshop.template.json and the descriptions next to it) and ``image.png``. Upload private first; the
+uploader's ``mod_id.txt`` and ``uploaded_content.txt`` stay in the folder between runs and are what later
+uploads and status checks need.
 """
 from __future__ import annotations
 
@@ -39,6 +47,7 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parent
 sys.path.insert(0, str(SRC))
 from companion import paths  # noqa: E402 - standard library only
+import addon  # noqa: E402 - the add-on's installer (its files go into the add-on zip)
 
 sys.path.pop(0)
 HOME = Path.home() / paths.HOME_NAME
@@ -48,9 +57,14 @@ DIRS = ("companion", "whatif")
 FILES = ("launch.py", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "requirements.txt", "setup-python.cmd",
          "setup-python.ps1", "uninstall.cmd", "Start SpireAdvisor + Companion.cmd")
 SKIP = {"__pycache__", ".pytest_cache", "build"}
-# Steam installs and removes Workshop items itself, and keeps their folder out of sight: no uninstall script,
-# no shortcut script.
-WORKSHOP_FILES = tuple(f for f in FILES if f not in ("uninstall.cmd", "Start SpireAdvisor + Companion.cmd"))
+# The Workshop item is the box only: the bridge built without starting anything, and no code but the dll (Mega
+# Crit's review takes only C# and GDScript, and no starting of programs). Steam installs and removes it itself.
+WORKSHOP_FILES = ("LICENSE",)
+BOX_DESCRIPTION = ("The in-game box of SpireAdvisor Companion: why SpireAdvisor picks what it picks, with the "
+                   "reasons for each card, relic, event choice and route, win-chance bars and more. Needs SpireAdvisor "
+                   "and the Companion add-on from GitHub, which fills the box; until it runs, the box says where to get "
+                   "it. Read-only; starts no programs and changes nothing in the game, your saves or SpireAdvisor.")
+ADDON_NAME = f"{NAME}-Addon"
 WORKSHOP_SRC = SRC / "workshop"
 WORKSHOP_KEEP = {"mod_id.txt", "uploaded_content.txt", "mod-uploader.log", "previews"}  # the uploader's own
 IMAGE_LIMIT = 1024 * 1024  # Steam's limit for Workshop images
@@ -95,9 +109,9 @@ def shortcut(pyw: Path | None, remove: bool = True, name: str = SHORTCUT_NAME) -
     """Remove a desktop shortcut of an earlier version; returns its path ("" if there was none)."""
     env = dict(os.environ, SW_NAME=name, SW_REMOVE="1")
     out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", _SHORTCUT_PS], env=env,
-                         capture_output=True, text=True, timeout=60,
+                         capture_output=True, text=True, errors="replace", timeout=60,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    return out.stdout.strip() if out.returncode == 0 else ""
+    return (out.stdout or "").strip() if out.returncode == 0 else ""
 
 
 def remove_old_link() -> bool:
@@ -165,15 +179,27 @@ def version() -> str:
     return str(json.loads((SRC / "bridge" / f"{NAME}.json").read_text(encoding="utf-8"))["version"])
 
 
-def assemble(dest: Path, game: Path, files: tuple[str, ...] = FILES) -> int:
-    """Make ``dest`` the drop-in folder (code, scripts, the bridge built against ``game``); returns the number
-    of files written. A dll the running game has loaded can't be replaced: close the game first."""
+def manifest(box: bool = False) -> bytes:
+    """The mod's manifest; the Workshop box's says it needs the add-on."""
+    raw = (SRC / "bridge" / f"{NAME}.json").read_bytes()
+    if not box:
+        return raw
+    m = json.loads(raw.decode("utf-8"))
+    m["description"] = BOX_DESCRIPTION
+    return (json.dumps(m, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+
+def assemble(dest: Path, game: Path, files: tuple[str, ...] = FILES, box: bool = False) -> int:
+    """Make ``dest`` the drop-in folder (code, scripts, the bridge built against ``game``), or with ``box`` the
+    Workshop's box (the bridge built to start nothing, its manifest, ``files``); returns the number of files
+    written. A dll the running game has loaded can't be replaced: close the game first."""
     dest.mkdir(parents=True, exist_ok=True)
-    want = set(DIRS) | set(files) | {f"{NAME}.dll", f"{NAME}.json"}
+    dirs = () if box else DIRS
+    want = set(dirs) | set(files) | {f"{NAME}.dll", f"{NAME}.json"}
     for p in dest.iterdir():
         if p.name not in want and p.name not in SKIP:
             shutil.rmtree(p) if p.is_dir() else p.unlink()
-    n = sum(_sync_dir(SRC / d, dest / d) for d in DIRS)
+    n = sum(_sync_dir(SRC / d, dest / d) for d in dirs)
     for f in files:
         s, d = SRC / f, dest / f
         if not s.is_file():
@@ -183,32 +209,45 @@ def assemble(dest: Path, game: Path, files: tuple[str, ...] = FILES) -> int:
             n += 1
     b = _bridge()
     dll = dest / f"{NAME}.dll"
-    if not b.up_to_date(dll, game):  # also after a game update: compiled against the game's own files
+    # also after a game update (it's compiled against the game's own files), and when it's the other build
+    if not b.up_to_date(dll, game) or bool(b.scan(dll)) == box:
         with tempfile.TemporaryDirectory() as tmp:
-            built = b.build(game, Path(tmp))
+            built = b.build(game, Path(tmp), box=box)
             try:
                 shutil.copy2(built, dll)
             except PermissionError as e:
                 raise SystemExit("The game has the bridge loaded; close the game and run install.py again.") from e
         n += 1
-    man = SRC / "bridge" / f"{NAME}.json"
-    if not (dest / man.name).is_file() or (dest / man.name).read_bytes() != man.read_bytes():
-        shutil.copy2(man, dest / man.name)
+    if box and b.scan(dll):
+        raise SystemExit(f"The Workshop build of the bridge refers to {', '.join(b.scan(dll))}, which Mega Crit's "
+                         "review turns down.")
+    man, data = dest / f"{NAME}.json", manifest(box)
+    if not man.is_file() or man.read_bytes() != data:
+        man.write_bytes(data)
         n += 1
     return n
 
 
-def make_zip(out_dir: Path, game: Path) -> Path:
+def _zip_folder(folder: Path, out: Path) -> Path:
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for f in sorted(folder.rglob("*")):
+            if f.is_file() and f.suffix not in (".pyc", ".pyo", ".log") and "__pycache__" not in f.parts:
+                z.write(f, f.relative_to(folder.parent).as_posix())
+    return out
+
+
+def make_zip(out_dir: Path, game: Path) -> list[Path]:
+    """The release zips: the drop-in folder, and the add-on for the Workshop's box."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    out = out_dir / f"{NAME}-{version()}.zip"
+    made = []
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp) / NAME
         assemble(folder, game)
-        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-            for f in sorted(folder.rglob("*")):
-                if f.is_file():
-                    z.write(f, f.relative_to(tmp).as_posix())
-    return out
+        made.append(_zip_folder(folder, out_dir / f"{NAME}-{version()}.zip"))
+        folder = Path(tmp) / ADDON_NAME
+        addon.copy_files(SRC, folder)
+        made.append(_zip_folder(folder, out_dir / f"{ADDON_NAME}-{version()}.zip"))
+    return made
 
 
 def workshop_config(version: str, published: bool) -> dict:
@@ -235,7 +274,7 @@ def make_workshop(out: Path, game: Path) -> Path:
         if p.name not in WORKSHOP_KEEP | {"content", "workshop.json", "image.png"}:
             shutil.rmtree(p) if p.is_dir() else p.unlink()
     content = out / "content"
-    assemble(content, game, WORKSHOP_FILES)
+    assemble(content, game, WORKSHOP_FILES, box=True)
     for p in sorted(content.rglob("*"), reverse=True):  # nothing left over from running or testing
         if p.name == "__pycache__" and p.is_dir():
             shutil.rmtree(p)
@@ -305,7 +344,9 @@ def main(argv: list[str] | None = None) -> int:
               f"made, in {HOME}. Delete them to remove everything.")
         return 0
     if args.zip:
-        print(f"Made {make_zip(args.zip, game)}: unzip it into the game's mods folder.")
+        full, add = make_zip(args.zip, game)
+        print(f"Made {full}: unzip it into the game's mods folder.")
+        print(f"Made {add}: the add-on for the Workshop's box; unzip it anywhere and run \"Install add-on.cmd\".")
         return 0
     if args.workshop:
         out = make_workshop(args.workshop, game)

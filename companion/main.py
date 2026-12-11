@@ -37,6 +37,7 @@ GAME_EXE = "SlayTheSpire2.exe"
 # SpireAdvisor versions this companion was tested with; others get a warning on the page (a mod update
 # can change the frame format, which may make Compare / Why? fail; the advice in the game is unaffected).
 TESTED_MOD_VERSIONS = ("1.7.4", "1.9.0")
+BRIDGE_TRIES = 20  # 10 s
 
 
 class GameIdle:
@@ -354,12 +355,14 @@ def _closed_long_enough(gone_since: float, bridge: Any, now: float | None = None
 
 
 def _game_running() -> bool:
+    # As bytes: tasklist answers in the console's code page (GBK on Chinese Windows: its "no tasks" message
+    # isn't UTF-8, which Python's UTF-8 mode would fail to read); the game's name is plain ASCII either way.
     try:
         out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {GAME_EXE}", "/NH"], capture_output=True,
-                             text=True, timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        return GAME_EXE.lower() in out.stdout.lower()
+                             timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError):
         return False
+    return GAME_EXE.lower().encode("ascii") in (out.stdout or b"").lower()
 
 
 def _setup_logging() -> Path:
@@ -506,11 +509,17 @@ def main(argv: list[str] | None = None) -> int:
     app.auto = Auto(app)
     recorder.listeners.append(app.auto.on_exchange)  # follows the fights, then wakes the worker
     bridge = Bridge(args.bridge or int(settings.get("bridge_port")), on_change=app.auto.poke)
-    try:
-        bridge.start()
-        app.bridge = app.auto.bridge = bridge
-    except OSError as e:
-        say(f"Can't hear the bridge mod (udp port {bridge.port}: {e}); the deck check won't open with the deck view.")
+    for attempt in range(BRIDGE_TRIES):  # the add-on's helper may be listening there for a moment (launch.py)
+        try:
+            bridge.start()
+            app.bridge = app.auto.bridge = bridge
+            break
+        except OSError as e:
+            if attempt == BRIDGE_TRIES - 1:
+                say(f"Can't hear the bridge mod (udp port {bridge.port}: {e}); the deck check won't open with "
+                    "the deck view.")
+            else:
+                time.sleep(0.5)
     app.auto.start()
     app.gamebox = GameBox(app)
     app.overlay = Overlay(app)
