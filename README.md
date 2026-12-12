@@ -92,7 +92,11 @@ Start the game without the companion and the mod works exactly as before.
 ## Requirements
 
 - Windows 10 or 11. Run the game in fullscreen or windowed; the overlay follows the game window.
-- Slay the Spire 2 with the SpireAdvisor mod: made for **1.9.0** (the game's v0.115.0); 1.7.4 works too.
+- Slay the Spire 2 with the SpireAdvisor mod from [its GitHub releases](https://github.com/YuuLuo/spire-advisor/releases): made for **1.9.0** (the game's
+  v0.115.0); 1.7.4 works too. In its zip, open the `mod` folder and copy the `SpireAdvisor` folder in it into
+  the game's `mods` folder, so that you get `<game>\mods\SpireAdvisor\`.
+- SpireAdvisor's [model file](https://github.com/YuuLuo/spirenet/releases) (`.pt`) for each character you play, in the folder that **Open Models
+  Folder** in SpireAdvisor's panel opens.
 - Optional, for the companion's own Python (see below): Python 3.10 or newer from
   [python.org](https://www.python.org/downloads/), and an NVIDIA graphics card for the faster build.
 
@@ -125,8 +129,9 @@ companion's settings and logs. SpireAdvisor is not touched either way.
 
 ### The Workshop box and the add-on
 
-1. Subscribe to **SpireAdvisor Companion** and to SpireAdvisor on the Steam Workshop. Start the game once, so
-   SpireAdvisor sets up its Python, then close it.
+1. Install SpireAdvisor from GitHub and its model files (see Requirements above), and subscribe to
+   **SpireAdvisor Companion** on the Steam Workshop. Start the game once, so SpireAdvisor sets up its Python,
+   then close it.
 2. Download `SpireAdvisorCompanion-Addon-<version>.zip` from the
    [Releases](https://github.com/qingshanlanshan/spire-advisor-companion/releases) page, unzip it anywhere and
    run **`Install add-on.cmd`**. It copies the add-on to `%USERPROFILE%\.spire-advisor-companion\addon` and
@@ -285,8 +290,8 @@ More in `%LOCALAPPDATA%\SpireAdvisorCompanion\settings.local.json` (created when
 | `listen_port`, `upstream_port`, `web_port`, `bridge_port` | `47800`, `47810`, `47801`, `47802` | ports (the bridge mod always reports to 47802) |
 | `mod_dir`, `mod_python` | auto | override the SpireAdvisor folder or the mod's Python |
 
-The companion finds the newest SpireAdvisor in the game's `mods` folder or the Steam Workshop, and the
-mod's Python in `%USERPROFILE%\.spireadvisor`.
+The companion finds SpireAdvisor in the game's `mods` folder, and the mod's Python in
+`%USERPROFILE%\.spireadvisor`.
 
 ## Limits
 
@@ -369,9 +374,8 @@ copy in its mods folder, so run `install.py` after changes (with the game closed
 [uploader](https://github.com/megacrit/sts2-mod-uploader) takes:
 - `content`: the box only: the Workshop build of our mod, its manifest (which says it needs the add-on) and
   the licence. No Python: Mega Crit's review takes only C# and GDScript, and no starting of programs.
-- `workshop.json`: from the template, both descriptions and the change note. It lists SpireAdvisor's
-  Workshop item as a dependency, so subscribing brings SpireAdvisor too. It is private until you change
-  that on Steam.
+- `workshop.json`: from the template, both descriptions and the change note. It lists no required items:
+  SpireAdvisor comes from its GitHub releases. It is private until you change that on Steam.
 - `image.png`: the cover.
 
 With Steam running, `ModUploader.exe upload -w workshop\upload`, then `ModUploader.exe status -w
@@ -424,9 +428,11 @@ SpireAdvisor Companion 是《杀戮尖塔 2》SpireAdvisor 模组的伴侣程序
 - **网页**：游戏运行时打开 http://127.0.0.1:47801/（浮层设置里的“在浏览器中打开伴侣程序页面”也能打开），可以看到同样的设置和当前面板。伴侣程序不会打开游戏。
 - 不修改 SpireAdvisor 模组和它的模型，游戏内建议完全不变。这些理由是对模型的测量，不是已被证明的策略。
 
-需要 SpireAdvisor 1.9.0（游戏 v0.115.0），1.7.4 也可以。有两种安装方式，选一种：
+需要 SpireAdvisor 1.9.0（游戏 v0.115.0），1.7.4 也可以：从[它的 GitHub 发布页面](https://github.com/YuuLuo/spire-advisor/releases)下载 zip，打开其中的 `mod` 文件夹，把里面的 `SpireAdvisor` 文件夹复制到游戏的 `mods` 文件夹（得到 `<游戏>\mods\SpireAdvisor\`）；再下载所玩角色的[模型文件](https://github.com/YuuLuo/spirenet/releases)（`.pt`），放进 SpireAdvisor 面板上“打开模型目录”打开的文件夹。
 
-**Steam 创意工坊的浮层 + GitHub 的附加程序**：创意工坊不允许模组启动其他程序，所以浮层和填充浮层的伴侣程序分开提供。订阅创意工坊的 **SpireAdvisor Companion** 和 SpireAdvisor，先启动一次游戏让 SpireAdvisor 装好 Python；然后从 [Releases](https://github.com/qingshanlanshan/spire-advisor-companion/releases) 下载 `SpireAdvisorCompanion-Addon-<版本>.zip`，解压到任意位置，运行 **`Install add-on.cmd`**（复制到 `%USERPROFILE%\.spire-advisor-companion\addon`，并在开始菜单添加 **SpireAdvisor Companion**）。询问是否随游戏自动启动时选“是”：一个小助手随 Windows 启动，游戏关闭时只是每隔几秒看一下游戏是否在运行；游戏里的浮层打招呼后，它启动伴侣程序，游戏关闭时伴侣程序也会退出。选“否”的话，玩之前从开始菜单启动。伴侣程序运行之前，浮层会提示去哪里下载附加程序（“隐藏”只在本次游戏隐藏，“不再显示”永久关闭）。升级：关闭游戏，从新的 zip 运行 `Install add-on.cmd`。卸载：运行附加程序文件夹里的 `Uninstall add-on.cmd`，并在创意工坊取消订阅。两种方式不要同时用：游戏只会加载一个 SpireAdvisor Companion（版本较新的那个；版本相同时用 `mods` 里的文件夹）。
+伴侣程序有两种安装方式，选一种：
+
+**Steam 创意工坊的浮层 + GitHub 的附加程序**：创意工坊不允许模组启动其他程序，所以浮层和填充浮层的伴侣程序分开提供。先按上面的说明装好 SpireAdvisor，订阅创意工坊的 **SpireAdvisor Companion**，启动一次游戏让 SpireAdvisor 装好 Python；然后从 [Releases](https://github.com/qingshanlanshan/spire-advisor-companion/releases) 下载 `SpireAdvisorCompanion-Addon-<版本>.zip`，解压到任意位置，运行 **`Install add-on.cmd`**（复制到 `%USERPROFILE%\.spire-advisor-companion\addon`，并在开始菜单添加 **SpireAdvisor Companion**）。询问是否随游戏自动启动时选“是”：一个小助手随 Windows 启动，游戏关闭时只是每隔几秒看一下游戏是否在运行；游戏里的浮层打招呼后，它启动伴侣程序，游戏关闭时伴侣程序也会退出。选“否”的话，玩之前从开始菜单启动。伴侣程序运行之前，浮层会提示去哪里下载附加程序（“隐藏”只在本次游戏隐藏，“不再显示”永久关闭）。升级：关闭游戏，从新的 zip 运行 `Install add-on.cmd`。卸载：运行附加程序文件夹里的 `Uninstall add-on.cmd`，并在创意工坊取消订阅。两种方式不要同时用：游戏只会加载一个 SpireAdvisor Companion（版本较新的那个；版本相同时用 `mods` 里的文件夹）。
 
 **GitHub 一次下载**：从 [Releases](https://github.com/qingshanlanshan/spire-advisor-companion/releases) 下载 `SpireAdvisorCompanion-<版本>.zip`，解压到游戏的 `mods` 文件夹（和 `SpireAdvisor` 并列，得到 `<游戏>\mods\SpireAdvisorCompanion\`），然后正常启动游戏，伴侣程序会自动启动。**升级**：关闭游戏，删除文件夹，解压新版本（设置保存在 `%LOCALAPPDATA%\SpireAdvisorCompanion`，不会丢失）。**卸载**：关闭游戏后删除文件夹，或运行其中的 `uninstall.cmd`（可同时删除设置和日志）。
 

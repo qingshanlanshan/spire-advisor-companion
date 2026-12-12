@@ -305,10 +305,11 @@ def test_the_workshop_folder(tmp_path, monkeypatch):
     assert 0 < (out / "image.png").stat().st_size < 1024 * 1024
     cfg = json.loads((out / "workshop.json").read_text(encoding="utf-8"))
     assert cfg["visibility"] == "private"  # never public by accident on the first upload
-    assert cfg["dependencies"] == [3845124339]  # SpireAdvisor's Workshop item: subscribing brings it too
+    assert cfg["dependencies"] == []  # SpireAdvisor comes from its GitHub releases, not the Workshop
     assert cfg["changeNote"].startswith(f"v{install.version()}")
     d = cfg["description"]
     assert "[h1]SpireAdvisor Companion[/h1]" in d and "中文简介" in d and len(d.encode("utf-8")) < 8000
+    assert "3845124339" not in d and d.count("github.com/YuuLuo/spire-advisor/releases") == 4
     assert d.count("Install add-on.cmd") == 2 and d.count("SpireAdvisorCompanion-Addon") == 2  # both languages
 
     # after the first upload the uploader's files stay, and Steam's visibility setting is left alone
