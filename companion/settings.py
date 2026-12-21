@@ -35,8 +35,6 @@ DEFAULTS: dict[str, Any] = {
     "mod_dir": "",                 # override auto-detected mod folder
     "mod_python": "",              # override the mod's Python
     "preload_model": True,         # load the model onto the GPU while the game runs
-    "release_model_after_min": 5,  # free the GPU when the game has been closed this long (0 = never)
-    "stop_after_idle_min": 0,      # stop when neither the game nor the page was used this long (0 = never)
 }
 PUBLIC_EDITABLE = ("language", "show_route", "show_card_reward", "show_wants", "show_event", "show_card_choice",
                    "show_deck", "show_win", "show_strengths", "show_ready", "show_next_fight", "show_fight_hp", "overlay_scale", "overlay_opacity", "overlay_x", "overlay_y", "logs_keep")

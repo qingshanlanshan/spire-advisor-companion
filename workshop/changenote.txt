@@ -1,1 +1,1 @@
-The Workshop item is now only the in-game box, which starts no programs; the Companion add-on from GitHub fills it.
+The note about the add-on now says how to start it: from the Start menu. Nothing of the companion starts with Windows any more, and it stops when the game closes.

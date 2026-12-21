@@ -139,6 +139,8 @@ def test_held_relics_rebuild_from_the_catalog(link, run_exchanges):
         for i in range(rel.shape[0]):
             if int(rel[i, int(R.ZONE)]) != states.OWNED:
                 continue
+            if int(rel[i, int(R.STATUS)]) != states._HELD_STATUS:  # lit up since (a rest site's charge, say)
+                continue
             rid = int(rel[i, int(R.RELIC_ID)])
             e = src.copy()
             states.remove_owned(e, S.Table.RELICS, e.current_row(S.Table.RELICS, i))

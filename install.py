@@ -20,8 +20,8 @@ There are two ways to get the companion, and two zips for GitHub's release page:
 - ``SpireAdvisorCompanion-<version>.zip``: the drop-in folder, to unzip into the game's mods. Its bridge starts
   the companion with the game.
 - ``SpireAdvisorCompanion-Addon-<version>.zip``: the add-on, for players who got the box from the Steam Workshop
-  (whose rules let no mod start programs). "Install add-on.cmd" in it sets up a helper that starts the
-  companion when the game starts (addon.py).
+  (whose rules let no mod start programs). "Install add-on.cmd" in it copies the companion and makes a Start
+  menu entry for it (addon.py).
 
 The Workshop folder is what Mega Crit's uploader (github.com/megacrit/sts2-mod-uploader) takes:
 ``ModUploader.exe upload -w workshop\upload`` with Steam running, then ``ModUploader.exe status -w

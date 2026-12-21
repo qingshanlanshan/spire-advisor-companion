@@ -104,9 +104,12 @@ Start the game without the companion and the mod works exactly as before.
 
 There are two ways; pick one.
 
-- **One download from GitHub** (below): one folder for the game's `mods`. The game starts the companion.
+- **One download from GitHub** (below): one folder for the game's `mods`. The companion starts with the game.
 - **The box from the Steam Workshop, plus the add-on from GitHub** (further below). The Workshop doesn't let
-  a mod start programs, so there the box and the companion that fills it come separately.
+  a mod start programs, so there the box and the companion that fills it come separately, and you start the
+  companion yourself.
+
+Either way nothing starts with Windows, and the companion stops when the game closes.
 
 ### One download from GitHub
 
@@ -136,15 +139,14 @@ companion's settings and logs. SpireAdvisor is not touched either way.
    [Releases](https://github.com/qingshanlanshan/spire-advisor-companion/releases) page, unzip it anywhere and
    run **`Install add-on.cmd`**. It copies the add-on to `%USERPROFILE%\.spire-advisor-companion\addon` and
    adds **SpireAdvisor Companion** to the Start menu.
-3. It asks whether the companion should start by itself whenever the game starts. Yes (the default): a small
-   helper starts with Windows; while the game is closed it only checks every few seconds whether the game is
-   running. Once the box in the game says hello, it starts the companion, which stops when the game closes,
-   as with the one-folder download. No: start **SpireAdvisor Companion** from the Start menu before or while
-   you play.
+3. Start **SpireAdvisor Companion** from the Start menu, before or while you play. It stops when the game
+   closes, or after ten minutes if no game is started. Nothing starts with Windows.
 
 Until the companion runs, the box says where to get the add-on, with a button that opens the download page;
 **Hide** puts it away for this game, **Don't show this again** for good. **Upgrade:** run `Install add-on.cmd`
-from the new zip (close the game first). **Uninstall:** run `Uninstall add-on.cmd` in the add-on's folder,
+from the new zip (close the game first). Version 1.2.0 could set up a small helper that started with Windows,
+and that helper used more and more memory the longer it ran; installing (or uninstalling) with this version
+stops it and takes it out. **Uninstall:** run `Uninstall add-on.cmd` in the add-on's folder,
 and unsubscribe from the box on the Workshop.
 
 Don't use both ways at once: the game loads only one **SpireAdvisor Companion**, the newer version, or the
@@ -257,13 +259,14 @@ real offer rebuilt this way scores within a fraction of a point of the original.
 preference for this deck right now, not a tier list.
 
 **When it runs.** Panels are computed when their screen comes up, on the GPU; a panel that is turned off
-is never computed. The companion has no window. Started by the game, it stops when the game closes (right
-away, or 15 s after a crash). Started on its own (below), it keeps running when you close the game, and five
-minutes after the game closes it releases the model from the GPU until the game comes back. **⏻** on the
-page stops it; while the game runs, its advice then stops until the game is restarted.
+is never computed. The companion has no window. It lives no longer than the game: when the game closes, it
+stops (right away, or 15 s after a crash), however it was started. Started by hand, it waits up to ten
+minutes for the game. It also stops if the game runs for five minutes without SpireAdvisor or our mod (both
+turned off in the game's mod list, for example). **⏻** on the page stops it at once; SpireAdvisor's advice
+then stops until the game is restarted.
 
 `Start SpireAdvisor + Companion.cmd` in the folder starts it without the game and with a console window,
-which is handy for seeing what it does; the game uses it when it starts.
+which is handy for seeing what it does; the game uses it when it starts, and it stops with the game too.
 
 ## Settings
 
@@ -272,8 +275,7 @@ card-reward reasons, the card ranking, event reasons, card-choice reasons, deck 
 each extra on its own (strengths and weaknesses, readiness for the elites, HP lost in fights like the next
 rooms, win-chance bars; all on by default); text size;
 opacity; putting the box back in its place; and how many game logs to keep. There is no switch that could
-leave you without a way back: the companion always starts with the game, and the box's header (with ⚙)
-stays even with every panel off. In Chinese, card, relic, potion and event names come from your installed game
+leave you without a way back: the box's header (with ⚙) stays even with every panel off. In Chinese, card, relic, potion and event names come from your installed game
 (`SlayTheSpire2.pck`, read-only) and are cached until the game updates.
 
 **Game logs.** Every screen the mod is asked about is logged, always: one compressed file per game (about
@@ -284,8 +286,6 @@ More in `%LOCALAPPDATA%\SpireAdvisorCompanion\settings.local.json` (created when
 
 | Key | Default | Meaning |
 |---|---|---|
-| `release_model_after_min` | `5` | release the model from the GPU this long after the game closes |
-| `stop_after_idle_min` | `0` | stop when neither the game nor the page has been used this long (`0` = never) |
 | `preload_model` | `true` | load the model while the game runs, before the first panel |
 | `listen_port`, `upstream_port`, `web_port`, `bridge_port` | `47800`, `47810`, `47801`, `47802` | ports (the bridge mod always reports to 47802) |
 | `mod_dir`, `mod_python` | auto | override the SpireAdvisor folder or the mod's Python |
@@ -353,10 +353,10 @@ Our mod writes lines starting with `[SpireAdvisorCompanion]` to the game's log
   (`BOX` defined: it leaves out everything that starts the companion). `build.scan` checks a dll for what Mega
   Crit's review turns down.
 - `launch.py`: what our mod runs when the game starts: it picks the Python (the companion's own, else
-  SpireAdvisor's, each checked to import PyTorch and numpy) and starts the companion. With `--watch` it is the
-  add-on's helper, which does that for the Workshop's box. Standard library only.
-- `addon.py`, `Install add-on.cmd`, `Uninstall add-on.cmd`: the add-on's installer (its folder, the start
-  with Windows, the Start menu entry).
+  SpireAdvisor's, each checked to import PyTorch and numpy) and starts the companion. The
+  add-on's Start menu entry runs it too. Standard library only.
+- `addon.py`, `Install add-on.cmd`, `Uninstall add-on.cmd`: the add-on's installer (its folder and the Start
+  menu entry).
 - `install.py`: builds the drop-in folder into the game's mods, the two release zips (`--zip dist`: the
   folder, and the add-on), or the Steam Workshop upload folder (below).
 - `workshop/`: the Workshop page: `workshop.template.json`, the English and Chinese descriptions (Steam's
@@ -366,8 +366,7 @@ Our mod writes lines starting with `[SpireAdvisorCompanion]` to the game's log
   picture (needs Pillow).
 
 Run from the checkout with a console: `python -B -m companion` (`--no-browser`, `--no-overlay`,
-`--record`, `--listen/--upstream/--web/--bridge <port>`, `--stop-after-idle <minutes>`), with a Python that
-has PyTorch and numpy. Edits to `whatif/` take effect on the next screen without a restart. The game runs the
+`--record`, `--listen/--upstream/--web/--bridge <port>`), with a Python that has PyTorch and numpy. Edits to `whatif/` take effect on the next screen without a restart. The game runs the
 copy in its mods folder, so run `install.py` after changes (with the game closed).
 
 **Steam Workshop:** `python install.py --workshop workshop\upload` puts together the folder Mega Crit's
@@ -432,8 +431,8 @@ SpireAdvisor Companion 是《杀戮尖塔 2》SpireAdvisor 模组的伴侣程序
 
 伴侣程序有两种安装方式，选一种：
 
-**Steam 创意工坊的浮层 + GitHub 的附加程序**：创意工坊不允许模组启动其他程序，所以浮层和填充浮层的伴侣程序分开提供。先按上面的说明装好 SpireAdvisor，订阅创意工坊的 **SpireAdvisor Companion**，启动一次游戏让 SpireAdvisor 装好 Python；然后从 [Releases](https://github.com/qingshanlanshan/spire-advisor-companion/releases) 下载 `SpireAdvisorCompanion-Addon-<版本>.zip`，解压到任意位置，运行 **`Install add-on.cmd`**（复制到 `%USERPROFILE%\.spire-advisor-companion\addon`，并在开始菜单添加 **SpireAdvisor Companion**）。询问是否随游戏自动启动时选“是”：一个小助手随 Windows 启动，游戏关闭时只是每隔几秒看一下游戏是否在运行；游戏里的浮层打招呼后，它启动伴侣程序，游戏关闭时伴侣程序也会退出。选“否”的话，玩之前从开始菜单启动。伴侣程序运行之前，浮层会提示去哪里下载附加程序（“隐藏”只在本次游戏隐藏，“不再显示”永久关闭）。升级：关闭游戏，从新的 zip 运行 `Install add-on.cmd`。卸载：运行附加程序文件夹里的 `Uninstall add-on.cmd`，并在创意工坊取消订阅。两种方式不要同时用：游戏只会加载一个 SpireAdvisor Companion（版本较新的那个；版本相同时用 `mods` 里的文件夹）。
+**Steam 创意工坊的浮层 + GitHub 的附加程序**：创意工坊不允许模组启动其他程序，所以浮层和填充浮层的伴侣程序分开提供。先按上面的说明装好 SpireAdvisor，订阅创意工坊的 **SpireAdvisor Companion**，启动一次游戏让 SpireAdvisor 装好 Python；然后从 [Releases](https://github.com/qingshanlanshan/spire-advisor-companion/releases) 下载 `SpireAdvisorCompanion-Addon-<版本>.zip`，解压到任意位置，运行 **`Install add-on.cmd`**（复制到 `%USERPROFILE%\.spire-advisor-companion\addon`，并在开始菜单添加 **SpireAdvisor Companion**）。玩之前（或游戏中）从开始菜单启动 **SpireAdvisor Companion**；游戏关闭时它会退出，十分钟内没有启动游戏也会退出。没有任何东西随 Windows 启动。伴侣程序运行之前，浮层会提示去哪里下载附加程序（“隐藏”只在本次游戏隐藏，“不再显示”永久关闭）。升级：关闭游戏，从新的 zip 运行 `Install add-on.cmd`（1.2.0 可以装一个随 Windows 启动的小助手，它运行越久占用的内存越多；用这个版本安装或卸载都会停止并移除它）。卸载：运行附加程序文件夹里的 `Uninstall add-on.cmd`，并在创意工坊取消订阅。两种方式不要同时用：游戏只会加载一个 SpireAdvisor Companion（版本较新的那个；版本相同时用 `mods` 里的文件夹）。
 
-**GitHub 一次下载**：从 [Releases](https://github.com/qingshanlanshan/spire-advisor-companion/releases) 下载 `SpireAdvisorCompanion-<版本>.zip`，解压到游戏的 `mods` 文件夹（和 `SpireAdvisor` 并列，得到 `<游戏>\mods\SpireAdvisorCompanion\`），然后正常启动游戏，伴侣程序会自动启动。**升级**：关闭游戏，删除文件夹，解压新版本（设置保存在 `%LOCALAPPDATA%\SpireAdvisorCompanion`，不会丢失）。**卸载**：关闭游戏后删除文件夹，或运行其中的 `uninstall.cmd`（可同时删除设置和日志）。
+**GitHub 一次下载**：从 [Releases](https://github.com/qingshanlanshan/spire-advisor-companion/releases) 下载 `SpireAdvisorCompanion-<版本>.zip`，解压到游戏的 `mods` 文件夹（和 `SpireAdvisor` 并列，得到 `<游戏>\mods\SpireAdvisorCompanion\`），然后正常启动游戏，伴侣程序会随游戏启动，游戏关闭时退出。**升级**：关闭游戏，删除文件夹，解压新版本（设置保存在 `%LOCALAPPDATA%\SpireAdvisorCompanion`，不会丢失）。**卸载**：关闭游戏后删除文件夹，或运行其中的 `uninstall.cmd`（可同时删除设置和日志）。
 
 可选：SpireAdvisor 的 Python 只用处理器运行模型。运行文件夹里的 `setup-python.cmd` 可以给伴侣程序装一个自己的 Python（需要 python.org 的 Python 3.10+）：有 NVIDIA 显卡时用显卡运行模型，大约快一倍（约 3 GB 下载）；它还带 Tk，模组画不了浮层时可以用窗口代替。删除 `%USERPROFILE%\.spire-advisor-companion` 即可回到 SpireAdvisor 的 Python。设置页可切换为中文，卡牌等名称使用游戏官方译名。

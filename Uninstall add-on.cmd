@@ -1,6 +1,5 @@
 @echo off
-rem Removes the SpireAdvisor Companion add-on: its helper, its start with Windows, its Start menu entry and its
-rem folder, and if you say so its settings, logs and own Python. SpireAdvisor and the Workshop box are not touched
+rem Removes the SpireAdvisor Companion add-on: its Start menu entry and its folder (and the helper of 1.2.0), and if you say so its settings, logs and own Python. SpireAdvisor and the Workshop box are not touched
 rem (unsubscribe from the box on the Steam Workshop to remove it).
 tasklist /fi "imagename eq SlayTheSpire2.exe" 2>nul | find /i "SlayTheSpire2.exe" >nul && (
   echo Close the game first, then run this again.

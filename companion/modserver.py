@@ -6,6 +6,7 @@ import os
 import subprocess
 import time
 from pathlib import Path
+from typing import Callable
 
 from . import wire
 
@@ -61,9 +62,12 @@ class ModServer:
             return ""
         return "\n".join(lines[-n:])
 
-    def wait_ready(self, timeout: float = 240.0) -> dict:
+    def wait_ready(self, timeout: float = 240.0, give_up: Callable[[], bool] = lambda: False) -> dict:
+        """The server's answer once it is up, or {} as soon as ``give_up`` says so."""
         deadline = time.time() + timeout
         while time.time() < deadline:
+            if give_up():
+                return {}
             if not self.alive():
                 raise RuntimeError("the mod's server exited during start-up:\n" + self.log_tail())
             try:

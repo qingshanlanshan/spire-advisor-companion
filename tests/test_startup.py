@@ -215,15 +215,86 @@ def test_spireadvisors_port_check_is_answered_while_the_mod_server_loads():
         p.stop()
 
 
-def test_a_game_started_companion_stops_with_the_game():
-    from companion.main import _closed_long_enough
+def _run_watch(w, start, end, running, in_touch=True, bye_at=0.0):
+    """Tick once a second; returns (when it said to stop, why)."""
+    for now in range(start, end):
+        why = w.update(running, in_touch, bye_at, float(now))
+        if why:
+            return now, why
+    return None, ""
 
-    bye = SimpleNamespace(bye_at=100.0)
-    assert not _closed_long_enough(101.0, bye, now=102.5)
-    assert _closed_long_enough(101.0, bye, now=103.5)  # it said goodbye: stop right away
-    assert not _closed_long_enough(101.0, SimpleNamespace(bye_at=0.0), now=110.0)  # a crash: wait 15 s
-    assert _closed_long_enough(101.0, None, now=117.0)
-    assert not _closed_long_enough(500.0, bye, now=510.0)  # an old goodbye doesn't count
+
+def test_the_companion_stops_with_the_game():
+    from companion.main import GameWatch
+
+    # started by the game: right away after a goodbye, 15 s after a crash; an old goodbye doesn't count
+    for bye_at, last in ((100.0, 103), (0.0, 116), (20.0, 116)):
+        w = GameWatch(True, 0.0)
+        assert _run_watch(w, 0, 100, True) == (None, "")
+        when, why = _run_watch(w, 100, 200, False, False, bye_at)
+        assert when == last and "closed" in why, (bye_at, when)
+    # a hiccup in the game check isn't the game closing
+    w = GameWatch(True, 0.0)
+    _run_watch(w, 0, 100, True)
+    assert _run_watch(w, 100, 110, False) == (None, "") and _run_watch(w, 110, 200, True) == (None, "")
+
+
+def test_a_companion_started_by_hand_stops_with_the_game_too():
+    from companion.main import GameWatch
+
+    w = GameWatch(False, 0.0)
+    assert _run_watch(w, 0, 300, False, False) == (None, "") and w.stop_at == w.WAIT_S  # waits for the game
+    assert _run_watch(w, 300, 900, True) == (None, "") and w.stop_at is None
+    when, why = _run_watch(w, 900, 1000, False, False, 900.0)
+    assert when == 903 and "closed" in why
+    # no game: it doesn't stay
+    when, why = _run_watch(GameWatch(False, 0.0), 0, 5000, False, False)
+    assert when == GameWatch.WAIT_S + 1 and "hasn't been started" in why
+
+
+def test_the_companion_stops_when_the_mods_are_turned_off():
+    from companion.main import GameWatch
+
+    w = GameWatch(False, 0.0)
+    assert _run_watch(w, 0, 200, True, False) == (None, "")  # the game is loading
+    assert _run_watch(w, 200, 3000, True, True) == (None, "")
+    when, why = _run_watch(w, 3000, 9000, True, False)
+    assert when == 3000 + GameWatch.QUIET_S and "without SpireAdvisor" in why
+    # the PC slept: the time asleep isn't time without the mods
+    w = GameWatch(False, 0.0)
+    w.update(True, True, 0.0, 1.0)
+    assert w.update(True, False, 0.0, 50000.0) == ""
+
+
+def test_the_game_check_finds_programs_and_does_not_leak():
+    """1.2.0's helper made new ctypes types on every check, which ctypes keeps for good (230 MB a day)."""
+    import os
+    import tracemalloc
+
+    from companion import gameproc
+
+    if sys.platform != "win32":
+        pytest.skip("Windows only")
+    assert gameproc.pid_of("no such program.exe") == 0
+    me = Path(sys.executable).name
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], creationflags=0x08000000)
+    try:
+        assert gameproc.pid_of(me) > 0 and gameproc.pid_of(me.upper()) > 0
+    finally:
+        p.terminate()
+        p.wait(10)
+    assert os.getpid()
+    tracemalloc.start()
+    try:
+        for _ in range(20):
+            gameproc.game_running()
+        before = tracemalloc.get_traced_memory()[0]
+        for _ in range(200):
+            gameproc.game_running()
+        grown = tracemalloc.get_traced_memory()[0] - before
+    finally:
+        tracemalloc.stop()
+    assert grown < 200 * 100, f"{grown} bytes over 200 checks"  # the old one: about 1.6 MB
 
 
 def test_the_launcher_when_the_game_starts_it(monkeypatch, capsys):
@@ -239,6 +310,26 @@ def test_the_launcher_when_the_game_starts_it(monkeypatch, capsys):
     assert launch.main(["--with-game", "--dry-run"]) == 0
     out = capsys.readouterr().out
     assert "would start" in out and "--with-game" in out
+
+
+def test_the_launcher_does_not_start_after_the_game_has_closed(monkeypatch):
+    """SpireAdvisor's first start can take minutes to set up its Python: the game may be closed by then."""
+    import launch
+
+    notes = []
+    monkeypatch.setattr(launch, "note", notes.append)
+    monkeypatch.setattr(launch, "_move_old_data", lambda: None)
+    monkeypatch.setattr(launch, "_settings", lambda: {"web_port": 1})
+    monkeypatch.setattr(launch, "_port_open", lambda port: False)
+    monkeypatch.setattr(launch, "game_running", lambda: False)
+    monkeypatch.setattr(launch, "usable", lambda py: "still being set up")
+    monkeypatch.setattr(launch, "_tell", lambda msg: pytest.fail("no message box for a closed game"))
+    monkeypatch.setattr(launch.subprocess, "Popen", lambda *a, **k: pytest.fail("started without the game"))
+    assert launch.main(["--with-game"]) == 0
+    assert any("closed meanwhile" in n for n in notes)
+    # what 1.2.0 set to start with Windows ends at once
+    notes.clear()
+    assert launch.main(["--watch"]) == 0 and not notes
 
 
 def test_the_launcher_picks_a_python_that_can_run_the_companion(monkeypatch):
@@ -399,82 +490,6 @@ def test_the_drop_in_folder(tmp_path, monkeypatch):
         assert not [n for n in names if n.endswith(".dll") or "__pycache__" in n or n.endswith(".pyc")]
 
 
-def test_the_add_on_helper_starts_the_companion_once_per_game():
-    import launch
-
-    games = iter([0, 100, 100, 100, 100, 0, 200, 200])
-    heard, started, listened = {100: 100, 200: 200}, [], []
-    companion = {"up": False}
-
-    def listen(port, wait):
-        listened.append(port)
-        return heard.get(last["pid"], 0)
-
-    last = {"pid": 0}
-
-    def find():
-        last["pid"] = next(games)
-        return last["pid"]
-
-    def start(pid, folder):
-        started.append(pid)
-
-    launch.watch(47802, 47801, rounds=8, find_game=find, listen=listen, start=start,
-                 running=lambda port: companion["up"], sleep=lambda s: None)
-    # game 100: heard once, started once, then left alone (quitting the companion keeps it off for this game);
-    # game 200 after a restart of the game: started again
-    assert started == [100, 200]
-    assert listened == [47802, 47802]
-    # while the companion runs, the bridge port is left to it
-    games = iter([300, 300])
-    started.clear()
-    listened.clear()
-    companion["up"] = True
-    launch.watch(47802, 47801, rounds=2, find_game=lambda: next(games), listen=listen, start=start,
-                 running=lambda port: companion["up"], sleep=lambda s: None)
-    assert started == [] and listened == []
-
-
-def test_the_add_on_helper_hears_the_box():
-    import json
-    import threading
-
-    import launch
-
-    port = _free_port()
-
-    answer = []
-
-    def send():
-        time.sleep(0.3)
-        u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        u.settimeout(3)
-        u.sendto(b"junk", ("127.0.0.1", port))
-        u.sendto(json.dumps({"v": 1, "pid": 4242, "open": [], "bye": True}).encode(), ("127.0.0.1", port))
-        u.sendto(json.dumps({"v": 1, "pid": 4242, "open": [], "box": {"ok": 1, "have": 0}}).encode(),
-                 ("127.0.0.1", port))
-        answer.append(u.recvfrom(100))
-        u.close()
-
-    t = threading.Thread(target=send, daemon=True)
-    t.start()
-    assert launch.listen_for_box(port, 3.0) == 4242
-    t.join(5)
-    # answered from the bridge port, as the companion does: the box then shows no note about the add-on
-    assert answer and answer[0][0] == b"SACK 0\n" and answer[0][1][1] == port
-    assert launch.listen_for_box(port, 0.2) == 0  # nothing said
-    held = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
-        held.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-    held.bind(("127.0.0.1", port))
-    try:
-        assert launch.listen_for_box(port, 0.2) == 0  # the companion has the port
-    finally:
-        held.close()
-    import os
-    assert (Path(launch.game_dir_of(os.getpid())) / "python.exe").is_file()  # this process's own folder
-
-
 def test_the_add_on_installer(tmp_path, monkeypatch):
     import addon
 
@@ -483,27 +498,31 @@ def test_the_add_on_installer(tmp_path, monkeypatch):
     monkeypatch.setattr(addon, "START_MENU", tmp_path / "Start Menu")
     monkeypatch.setattr(addon, "game_running", lambda: False)
     monkeypatch.setattr(addon, "pick_pythonw", lambda: Path(sys.executable))
-    monkeypatch.setattr(addon, "stop_helper", lambda: False)
-    started = []
-    monkeypatch.setattr(addon, "start_helper", lambda pyw, folder: started.append(folder))
+    monkeypatch.setattr(addon, "helper_pid", lambda: 0)
+
+    def old_helper():  # as 1.2.0 left it
+        import winreg
+
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key) as k:
+            winreg.SetValueEx(k, addon.RUN_NAME, 0, winreg.REG_SZ, 'pythonw.exe -B launch.py --watch')
+
     folder = tmp_path / "addon"
     try:
+        old_helper()
+        assert "--watch" in addon.autostart()
         done = addon.install(folder=folder)
         assert (folder / "launch.py").is_file() and (folder / "companion" / "main.py").is_file()
         assert (folder / "Install add-on.cmd").is_file() and not list(folder.rglob("__pycache__"))
-        assert addon.autostart() == addon.helper_command(Path(sys.executable), folder)
-        assert "--watch" in addon.autostart() and str(folder / "launch.py") in addon.autostart()
-        assert started == [folder] and any("starts with Windows" in d for d in done)
+        assert addon.autostart() == "" and any("starts with Windows any more" in d for d in done)
         assert (tmp_path / "Start Menu" / addon.SHORTCUT).is_file()
-        # again, without starting with Windows: the entry goes
-        addon.install(folder=folder, start_with_windows=False, start_menu=False)
-        assert addon.autostart() == ""
+        # again: nothing starts with Windows, and there is nothing left to take out
+        assert not [d for d in addon.install(folder=folder) if "Windows" in d] and addon.autostart() == ""
         # nothing runs while the game is open (the companion may be running from the folder)
         monkeypatch.setattr(addon, "game_running", lambda: True)
         with pytest.raises(SystemExit):
             addon.install(folder=folder)
         monkeypatch.setattr(addon, "game_running", lambda: False)
-        addon.install(folder=folder)
+        old_helper()
         addon.uninstall(folder=folder)
         assert addon.autostart() == "" and not folder.exists()
         assert not (tmp_path / "Start Menu" / addon.SHORTCUT).exists()
@@ -532,14 +551,13 @@ def test_settings_live_in_the_data_folder(tmp_path, monkeypatch):
     assert paths.recordings_dir() == tmp_path / "data" / "recordings"
 
 
-def test_the_game_check_reads_any_console_encoding():
-    """tasklist answers in the console's code page (GBK on Chinese Windows); in Python's UTF-8 mode (the
-    companion's) reading that as text failed when the game was closed, and the companion crashed at the end of
-    every game. Both checks must answer True or False whatever the language."""
+def test_the_game_check_answers_in_utf8_mode():
+    """Python's UTF-8 mode is the companion's. (Until 1.2.1 it asked tasklist, whose answer in the console's code
+    page, GBK on Chinese Windows, once crashed the companion at the end of every game.)"""
     if sys.platform != "win32":
         pytest.skip("Windows only")
     root = Path(__file__).resolve().parents[1]
-    for code in ("import companion.main as m; print(m._game_running())",
+    for code in ("from companion import gameproc; print(gameproc.game_running())",
                  "import addon; print(addon.game_running())"):
         r = subprocess.run([sys.executable, "-X", "utf8", "-B", "-c", code], cwd=root, capture_output=True,
                            timeout=60)

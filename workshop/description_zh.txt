@@ -16,9 +16,9 @@
 [*]从 [url=https://github.com/YuuLuo/spire-advisor/releases]SpireAdvisor 的 GitHub 发布页面[/url]下载 SpireAdvisor 1.9.0（.zip），打开压缩包里的 [b]mod[/b] 文件夹，把其中的 [b]SpireAdvisor[/b] 文件夹复制到游戏的 [b]mods[/b] 文件夹。
 [*]订阅本物品并启动游戏，让 SpireAdvisor 装好它的 Python。下载你所用角色的[url=https://github.com/YuuLuo/spirenet/releases]模型文件[/url]（.pt），放进 SpireAdvisor 面板上“打开模型目录”打开的文件夹，然后关闭游戏。
 [*]从[url=https://github.com/qingshanlanshan/spire-advisor-companion/releases/latest]发布页面[/url]下载 [b]SpireAdvisorCompanion-Addon[/b]（.zip），解压到任意位置，运行 [b]Install add-on.cmd[/b]。
-[*]询问是否随游戏启动时选“是”：之后一个小助手随 Windows 启动，每次启动游戏时自动启动伴侣程序，关闭游戏时伴侣程序也会退出。选“否”的话，玩之前从开始菜单启动“SpireAdvisor Companion”。
+[*]玩之前（或游戏中）从开始菜单启动“SpireAdvisor Companion”，关闭游戏时它会退出。没有任何东西随 Windows 启动。
 [/olist]
-附加程序运行之前，浮层会提示去哪里下载，并有打开下载页面的按钮。想只下载一次？同一个发布页面也有完整版：一个放进游戏 mods 文件夹的文件夹，不需要本物品。
+附加程序运行之前，浮层会提示去哪里下载，并有打开下载页面的按钮。想让它随游戏自动启动？同一个发布页面有完整版：一个放进游戏 mods 文件夹的文件夹，不需要本物品。
 
 [h2]需要[/h2]
 [list]

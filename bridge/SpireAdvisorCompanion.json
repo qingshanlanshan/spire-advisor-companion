@@ -3,7 +3,7 @@
   "name": "SpireAdvisor Companion",
   "author": "qingshanlanshan",
   "description": "Shows why SpireAdvisor picks what it picks: an overlay with the reasons for each card, relic, event choice and route, win-chance bars, run strengths and weaknesses, and fight HP. Starts with the game and uses SpireAdvisor's own model. Only active with SpireAdvisor. Read-only; changes nothing in the game, your saves or SpireAdvisor.",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "has_pck": false,
   "has_dll": true,
   "dependencies": [

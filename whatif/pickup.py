@@ -280,13 +280,24 @@ def _copies(e: Any, kind: str | None) -> list[tuple[int, int, int]]:
 
 
 def _upgrade(e: Any, keys: tuple) -> None:
+    from . import concepts
+
     S = e.S
     K = S.CardCol
-    for key in keys:
+
+    def find(key: tuple) -> int | None:
         c = e.tab(S.Table.CARDS)
-        row = next(r for r in states.deck_rows(e) if (int(c[r, int(K.CARD_ID)]), int(c[r, int(K.UPGRADE_LEVEL)]),
-                                                      int(c[r, int(K.ENCHANT_ID)])) == key)
-        states.upgrade_card(e, row)
+        return next((r for r in states.deck_rows(e) if (int(c[r, int(K.CARD_ID)]), int(c[r, int(K.UPGRADE_LEVEL)]),
+                                                        int(c[r, int(K.ENCHANT_ID)])) == key), None)
+
+    for key in keys:
+        row = find(key)
+        if row is None:  # a random relic picked up with it already upgraded this copy: another card of its type
+            f = concepts.feat(e.link, key[0], key[1])
+            left = _copies(e, f.type if f is not None else None) or _copies(e, None)
+            row = find(left[0]) if left else None
+        if row is not None:
+            states.upgrade_card(e, row)
 
 
 def _choices(e: Any, item: tuple, rng: random.Random) -> list[tuple[float, Any]]:

@@ -3,13 +3,13 @@ Workshop.
 
 The Workshop's rules let no mod start programs, so the Workshop item is only the box drawn in the game; this
 add-on (from GitHub) is the companion that fills it. Installing copies it to
-``%USERPROFILE%\.spire-advisor-companion\addon`` and, if wanted, starts its small helper with Windows
-(``launch.py --watch``): the helper starts the companion whenever the game starts and the box says hello, and
-the companion stops when the game closes, as with the GitHub drop-in folder. A Start menu entry,
-"SpireAdvisor Companion", starts the companion by hand. SpireAdvisor itself is never touched. Needs only the
-standard library; "Install add-on.cmd" and "Uninstall add-on.cmd" run it.
+``%USERPROFILE%\.spire-advisor-companion\addon`` and makes a Start menu entry, "SpireAdvisor Companion", that
+starts it. Nothing starts with Windows: the companion is started before or while playing and stops when the game
+closes. (Version 1.2.0 had a helper that started with Windows; installing or removing the add-on takes that
+out.) SpireAdvisor itself is never touched. Needs only the standard library; "Install add-on.cmd" and
+"Uninstall add-on.cmd" run it.
 
-    python addon.py install [--no-autostart] [--no-start-menu]
+    python addon.py install [--no-start-menu]
     python addon.py uninstall [--keep-folder]
     python addon.py status
 """
@@ -25,7 +25,7 @@ from pathlib import Path
 
 SRC = Path(__file__).resolve().parent
 sys.path.insert(0, str(SRC))
-from companion import __version__, paths, takeover  # noqa: E402 - standard library only
+from companion import __version__, gameproc, paths, takeover  # noqa: E402 - standard library only
 
 sys.path.pop(0)
 DIRS = ("companion", "whatif")
@@ -38,7 +38,7 @@ RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME = "SpireAdvisorCompanion"
 START_MENU = Path(os.environ.get("APPDATA", str(Path.home()))) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
 SHORTCUT = "SpireAdvisor Companion.lnk"
-WATCH_PID = "watch.pid"  # launch.py's helper writes its process id here, in the data folder
+WATCH_PID = "watch.pid"  # the helper of 1.2.0 wrote its process id here, in the data folder
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 _SHORTCUT_PS = r"""
@@ -92,12 +92,8 @@ def _sync(src: Path, dst: Path) -> int:
     return n
 
 
-def helper_command(pyw: Path, folder: Path = ADDON_DIR) -> str:
-    return subprocess.list2cmdline([str(pyw), "-B", str(folder / "launch.py"), "--watch"])
-
-
 def autostart() -> str:
-    """The helper's start-with-Windows command ("" if it doesn't start with Windows)."""
+    """What 1.2.0 set to start with Windows ("" if nothing does)."""
     import winreg
 
     try:
@@ -107,19 +103,16 @@ def autostart() -> str:
         return ""
 
 
-def set_autostart(command: str | None) -> None:
-    """Start the helper with Windows with ``command``, or not (None)."""
+def remove_autostart() -> bool:
+    """Take the helper of 1.2.0 out of what starts with Windows."""
     import winreg
 
-    if command is None:
-        try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
-                winreg.DeleteValue(k, RUN_NAME)
-        except FileNotFoundError:
-            pass
-        return
-    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
-        winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, command)
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+            winreg.DeleteValue(k, RUN_NAME)
+        return True
+    except OSError:
+        return False
 
 
 def shortcut(pyw: Path | None, folder: Path = ADDON_DIR, remove: bool = False) -> str:
@@ -138,7 +131,7 @@ def shortcut(pyw: Path | None, folder: Path = ADDON_DIR, remove: bool = False) -
 
 
 def helper_pid() -> int:
-    """The running helper's process id (0 if none is running)."""
+    """The process id of the helper of 1.2.0 (0 if it isn't running)."""
     try:
         pid = int((paths.companion_data_dir() / WATCH_PID).read_text(encoding="ascii").strip())
     except (OSError, ValueError):
@@ -162,15 +155,8 @@ def stop_helper() -> bool:
     return True
 
 
-def start_helper(pyw: Path, folder: Path = ADDON_DIR) -> None:
-    flags = _NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    subprocess.Popen([str(pyw), "-B", str(folder / "launch.py"), "--watch"], cwd=str(folder),
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     creationflags=flags, close_fds=True)
-
-
 def pick_pythonw() -> Path | None:
-    """A Python without a window for the helper and the Start menu entry (it only needs the standard library;
+    """A Python without a window for the Start menu entry (it only needs the standard library;
     launch.py picks the companion's own Python each time): ours if made, else SpireAdvisor's."""
     for py in paths.python_choices():
         return paths.windowless(py)
@@ -178,17 +164,22 @@ def pick_pythonw() -> Path | None:
 
 
 def game_running() -> bool:
-    try:
-        out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {paths.GAME_EXE}", "/NH"], capture_output=True,
-                             timeout=20, creationflags=_NO_WINDOW)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    # as bytes: tasklist answers in the console's code page (GBK on Chinese Windows), not always UTF-8
-    return paths.GAME_EXE.lower().encode("ascii") in (out.stdout or b"").lower()
+    return gameproc.game_running()
 
 
-def install(src: Path = SRC, folder: Path = ADDON_DIR, start_with_windows: bool = True,
-            start_menu: bool = True, start_now: bool = True) -> list[str]:
+def remove_helper() -> list[str]:
+    """Stop the helper of 1.2.0 and take it out of what starts with Windows."""
+    done = []
+    pid = helper_pid()
+    if pid:
+        done.append("Stopped the old helper." if stop_helper() else
+                    f"Couldn't stop the old helper (process {pid}); it is gone after the next Windows start.")
+    if remove_autostart():
+        done.append("Nothing of the companion starts with Windows any more.")
+    return done
+
+
+def install(src: Path = SRC, folder: Path = ADDON_DIR, start_menu: bool = True) -> list[str]:
     """Install (or update) the add-on; returns what was done. Raises SystemExit with what to do if it can't."""
     if game_running():
         raise SystemExit("Close the game first (the companion may be running from the add-on), then run this again.")
@@ -197,38 +188,22 @@ def install(src: Path = SRC, folder: Path = ADDON_DIR, start_with_windows: bool 
         raise SystemExit("No Python found to run the add-on with. Start the game once with SpireAdvisor (it sets up "
                          "its Python), close it,\nthen run this again. Or run setup-python.cmd here to give the "
                          "companion its own Python.")
-    done = []
-    if stop_helper():
-        done.append("Stopped the helper of the earlier install.")
+    done = remove_helper()
     if src.resolve() != folder.resolve():
         n = copy_files(src, folder)
         done.append(f"Copied the add-on {__version__} to {folder} ({n} files written).")
-    if start_with_windows:
-        set_autostart(helper_command(pyw, folder))
-        done.append("The helper starts with Windows and starts the companion whenever the game starts.")
-        if start_now:
-            start_helper(pyw, folder)
-            done.append("Started the helper.")
-    else:
-        set_autostart(None)
-        done.append('Not started with Windows: start "SpireAdvisor Companion" from the Start menu before or while '
-                    "you play.")
     if start_menu:
         made = shortcut(pyw, folder)
         if made:
-            done.append(f'Start menu: "{SHORTCUT[:-4]}" starts the companion and opens its page.')
+            done.append(f'Start menu: "{SHORTCUT[:-4]}" starts the companion. Start it before or while '
+                        "you play; it stops when the game closes.")
     return done
 
 
 def uninstall(folder: Path = ADDON_DIR, keep_folder: bool = False) -> list[str]:
     if game_running():
         raise SystemExit("Close the game first, then run this again.")
-    done = []
-    if stop_helper():
-        done.append("Stopped the helper.")
-    if autostart():
-        set_autostart(None)
-        done.append("It no longer starts with Windows.")
+    done = remove_helper()
     if shortcut(None, folder, remove=True):
         done.append("Removed the Start menu entry.")
     if not keep_folder and folder.is_dir():
@@ -241,9 +216,8 @@ def status(folder: Path = ADDON_DIR) -> list[str]:
     installed = (folder / "launch.py").is_file()
     out = [f"Add-on folder: {folder}" + ("" if installed else " (not installed)")]
     cmd = autostart()
-    out.append(f"Starts with Windows: {cmd}" if cmd else "Starts with Windows: no")
-    pid = helper_pid()
-    out.append(f"Helper running: pid {pid}" if pid else "Helper running: no")
+    out.append(f"Starts with Windows: {cmd} (the helper of 1.2.0; install again to take it out)" if cmd else
+               "Starts with Windows: nothing")
     return out
 
 
@@ -251,14 +225,13 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     i = sub.add_parser("install", help="install or update the add-on")
-    i.add_argument("--no-autostart", action="store_true", help="don't start its helper with Windows")
     i.add_argument("--no-start-menu", action="store_true", help="no Start menu entry")
     u = sub.add_parser("uninstall", help="remove the add-on (settings and logs stay)")
     u.add_argument("--keep-folder", action="store_true", help=argparse.SUPPRESS)  # Uninstall add-on.cmd removes it
     sub.add_parser("status", help="show what is installed")
     args = ap.parse_args(argv)
     if args.cmd == "install":
-        lines = install(start_with_windows=not args.no_autostart, start_menu=not args.no_start_menu)
+        lines = install(start_menu=not args.no_start_menu)
     elif args.cmd == "uninstall":
         lines = uninstall(keep_folder=args.keep_folder)
     else:

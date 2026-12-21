@@ -257,12 +257,3 @@ def test_page_status_words():
     for key in ("st_takeover", "st_starting", "st_error", "offline", "quitAsk", "sLogs", "sRoute", "sCard",
                 "sWants", "sEvent", "sChoice", "sDeck", "bridgeOn", "bridgeOff", "preview", "sReset", "withGame"):
         assert page.count(key + ":") == 2, key  # English and Chinese
-
-
-def test_stop_rules():
-    from companion.main import GameIdle
-
-    idle = GameIdle(now=0)
-    assert idle.update(False, now=60) == 60
-    assert idle.update(True, now=61) == 0
-    assert idle.update(False, now=70) == 0 and idle.update(False, now=370) == 300

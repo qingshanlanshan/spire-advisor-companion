@@ -1,9 +1,8 @@
 // The Steam Workshop build only (BOX defined): the Workshop lets no mod start programs, so this mod can't start
-// the companion the way the GitHub drop-in folder does. The add-on from GitHub starts it instead. If nothing has
-// come from the companion or the add-on's helper right after the game loads the mod, the box says so, with a link
-// to the download page (opened by the game, in the Steam overlay or the browser), until the companion is heard,
-// or the player hides it or turns it off for good. The helper answers the box's first message at once, so
-// players with the add-on don't see the notice while their companion starts.
+// the companion the way the GitHub drop-in folder does. The player starts the add-on from GitHub instead. If the
+// companion hasn't been heard right after the game loads the mod, the box says so, with a link to the download
+// page (opened by the game, in the Steam overlay or the browser), until the companion is heard, or the player
+// hides it or turns it off for good.
 #if BOX
 using System;
 using System.Collections.Generic;
@@ -16,7 +15,7 @@ namespace SpireAdvisorCompanion
     {
         const string Tag = "[SpireAdvisorCompanion] ";
         const string Id = "SpireAdvisorCompanion";  // the manifest's id: ModStorage keeps our file under it
-        const ulong WaitMs = 2000;  // time for the add-on's helper to answer (before the main menu is up)
+        const ulong WaitMs = 2000;  // time for a running companion to answer (before the main menu is up)
         const string Url = "https://github.com/qingshanlanshan/spire-advisor-companion/releases/latest";
         const string Address = "github.com/qingshanlanshan/spire-advisor-companion/releases";
         const string OffFile = "notice-off.txt";
@@ -41,7 +40,7 @@ namespace SpireAdvisorCompanion
             }
         }
 
-        // Each frame: show the notice once, if neither the companion nor the helper has been heard by then.
+        // Each frame: show the notice once, if the companion hasn't been heard by then.
         public static void Frame()
         {
             if (done) return;
@@ -112,8 +111,8 @@ namespace SpireAdvisorCompanion
             if (zh)
             {
                 blocks.Add(Block("text", "这个框的内容来自 Companion 附加程序，它现在没有运行。", null, "normal"));
-                blocks.Add(Block("text", "还没安装？从 GitHub 下载附加程序，运行一次其中的「Install add-on.cmd」。之后每次启动游戏，它都会自动启动。", null, "normal"));
-                blocks.Add(Block("text", "已经装了？从开始菜单启动「SpireAdvisor Companion」。", null, "small"));
+                blocks.Add(Block("text", "还没安装？从 GitHub 下载附加程序，运行一次其中的「Install add-on.cmd」。", null, "normal"));
+                blocks.Add(Block("text", "已经装了？从开始菜单启动「SpireAdvisor Companion」，现在启动也可以。关闭游戏时它会退出。", null, "small"));
                 blocks.Add(Block("action", "打开下载页面", "sac:get", null));
                 if (linkFailed) blocks.Add(Block("text", "无法打开链接，请在浏览器中访问：" + Address, null, "small"));
                 blocks.Add(Block("action", "隐藏", "sac:hide", "small"));
@@ -122,8 +121,8 @@ namespace SpireAdvisorCompanion
             else
             {
                 blocks.Add(Block("text", "The box gets everything it shows from the Companion add-on, which isn't running.", null, "normal"));
-                blocks.Add(Block("text", "Not installed yet? Download the add-on from GitHub and run its \"Install add-on.cmd\" once. From then on it starts whenever the game does.", null, "normal"));
-                blocks.Add(Block("text", "Installed already? Start \"SpireAdvisor Companion\" from the Start menu.", null, "small"));
+                blocks.Add(Block("text", "Not installed yet? Download the add-on from GitHub and run its \"Install add-on.cmd\" once.", null, "normal"));
+                blocks.Add(Block("text", "Installed already? Start \"SpireAdvisor Companion\" from the Start menu, now or before you play. It stops when the game closes.", null, "small"));
                 blocks.Add(Block("action", "Open the download page", "sac:get", null));
                 if (linkFailed) blocks.Add(Block("text", "The link didn't open; in a browser, go to " + Address, null, "small"));
                 blocks.Add(Block("action", "Hide", "sac:hide", "small"));

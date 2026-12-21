@@ -16,9 +16,9 @@ This Workshop item is only the box drawn in the game. What fills it is the Compa
 [*]Download SpireAdvisor 1.9.0 (the .zip) from [url=https://github.com/YuuLuo/spire-advisor/releases]its GitHub releases[/url]. In the zip, open the [b]mod[/b] folder and copy the [b]SpireAdvisor[/b] folder in it into the game's [b]mods[/b] folder.
 [*]Subscribe to this item and start the game, so SpireAdvisor sets up its Python. Download a [url=https://github.com/YuuLuo/spirenet/releases]model file[/url] (.pt) for your character and put it in the folder that [b]Open Models Folder[/b] in SpireAdvisor's panel opens. Then close the game.
 [*]Download [b]SpireAdvisorCompanion-Addon[/b] (the .zip) from the [url=https://github.com/qingshanlanshan/spire-advisor-companion/releases/latest]releases page[/url], unzip it anywhere and run [b]Install add-on.cmd[/b].
-[*]Say yes to starting it with the game: a small helper then starts with Windows and starts the companion whenever the game starts. It stops when the game closes. Otherwise, start "SpireAdvisor Companion" from the Start menu before playing.
+[*]Start "SpireAdvisor Companion" from the Start menu before or while you play. It stops when the game closes. Nothing starts with Windows.
 [/olist]
-Until the add-on runs, the box says where to get it, with a button that opens the download page. Prefer one download? The same releases page has the whole thing as one folder for the game's mods folder, without this Workshop item.
+Until the add-on runs, the box says where to get it, with a button that opens the download page. Want it to start with the game by itself? The same releases page has the whole thing as one folder for the game's mods folder, without this Workshop item.
 
 [h2]Requirements[/h2]
 [list]

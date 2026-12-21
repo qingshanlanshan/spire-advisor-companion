@@ -224,7 +224,7 @@ function chips(j) {
   if (c.status !== "ready") out.push([c.status === "error" ? t("st_error", c.status_detail) : t("st_" + c.status), c.status === "error" ? "bad" : "warn"]);
   out.push([c.game_connected ? t("game") : t("nogame") + (c.stop_in != null ? " · " + t("stopIn", mmss(c.stop_in)) : ""), c.game_connected ? "ok" : ""]);
   out.push([o.bridge ? t("bridgeOn") : t("bridgeOff"), o.bridge ? "ok" : "warn"]);
-  if (c.with_game) out.push([t("withGame"), ""]);
+  out.push([t("withGame"), ""]);
   if (c.logs_dir && c.logs_dir !== logsDir) {
     logsDir = c.logs_dir;
     document.getElementById("setNote").textContent = t("setNote", logsDir);
